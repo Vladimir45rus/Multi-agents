@@ -475,3 +475,19 @@ html[data-theme="light"] [class*="bg-[#161b22]"] { background-color: rgb(249, 24
 html[data-theme="light"] [class*="bg-[#334155]"] { background-color: rgb(245, 245, 249) !important; }
 html[data-theme="light"] [class*="bg-[#30363d]"] { background-color: rgb(246, 246, 250) !important; }
 html[data-theme="light"] [class*="bg-[#2a1f1f]"] { background-color: rgb(248, 248, 252) !important; }
+/* СВЕТЛАЯ ТЕМА: текст, границы, акценты */
+html[data-theme="light"] [class*="text-white"],
+html[data-theme="light"] [class*="text-slate-50"], html[data-theme="light"] [class*="text-slate-100"],
+html[data-theme="light"] [class*="text-slate-200"], html[data-theme="light"] [class*="text-slate-300"] { color: #111827 !important; }
+html[data-theme="light"] [class*="text-slate-400"], html[data-theme="light"] [class*="text-slate-500"],
+html[data-theme="light"] [class*="text-[var(--text-secondary)]"], html[data-theme="light"] [class*="text-[var(--text-muted)]"] { color: #4b5563 !important; }
+html[data-theme="light"] [class*="text-amber-"], html[data-theme="light"] [class*="text-orange-"] { color: #b45309 !important; }
+html[data-theme="light"] [class*="text-emerald-"], html[data-theme="light"] [class*="text-green-"] { color: #047857 !important; }
+html[data-theme="light"] [class*="text-rose-"], html[data-theme="light"] [class*="text-red-"] { color: #be123c !important; }
+html[data-theme="light"] [class*="text-sky-"], html[data-theme="light"] [class*="text-blue-"] { color: #1d4ed8 !important; }
+html[data-theme="light"] [class*="text-violet-"], html[data-theme="light"] [class*="text-purple-"] { color: #6d28d9 !important; }
+html[data-theme="light"] [class*="border-[#"] { border-color: #d7dde7 !important; }
+html[data-theme="light"] [class*="border-slate-"], html[data-theme="light"] [class*="border-gray-"] { border-color: #d7dde7 !important; }
+html[data-theme="light"] input, html[data-theme="light"] textarea, html[data-theme="light"] select { color: #111827 !important; }
+html[data-theme="light"] input::placeholder, html[data-theme="light"] textarea::placeholder { color: #9aa3af !important; }
+html[data-theme="light"] pre, html[data-theme="light"] code { color: #111827 !important; }

@@ -5146,8 +5146,8 @@ ${lines.length > 0 ? lines.join("\n") : "_Системных событий не
                 <p className="mb-2 text-xs text-[var(--text-secondary)]">{t.emailDesc}</p>
                 <div className="flex items-center gap-2">
                   <span className="text-xs text-[var(--text-secondary)]">{t.emailLabel}:</span>
-                  <a href="mailto:tsarskiysoft@gmail.com" className="rounded bg-[var(--bg-panel-alt)] px-2 py-1 text-xs font-medium text-[var(--text-accent)] hover:underline">
-                    tsarskiysoft@gmail.com
+                  <a href="mailto:help@tsarskiy-soft.ru" className="rounded bg-[var(--bg-panel-alt)] px-2 py-1 text-xs font-medium text-[var(--text-accent)] hover:underline">
+                    help@tsarskiy-soft.ru
                   </a>
                 </div>
               </section>
