@@ -20,9 +20,24 @@ const OPENROUTER_MODEL_ALIASES: Record<string, string> = {
   "deepseek/deepseek-r1": "deepseek/deepseek-chat",
 };
 
+// DeepSeek V4 naming is easy to get wrong: the public ids are `deepseek-flash`
+// (V4.1-Flash) and `deepseek-v4-pro` (V4-Pro). Users type versions such as
+// `deepseek-v4.1-flash`, which the API rejects with a 400 — map the common
+// spellings instead of failing the request.
+const DEEPSEEK_MODEL_ALIASES: Record<string, string> = {
+  "deepseek-v4.1-flash": "deepseek-flash",
+  "deepseek-v4.1-flash-1017": "deepseek-flash",
+  "deepseek-flash-1017": "deepseek-flash",
+  "deepseek-v4-flash": "deepseek-flash",
+  "deepseek-v4.1-pro": "deepseek-v4-pro",
+  "deepseek-v4-pro-0813": "deepseek-v4-pro",
+  "deepseek-v4": "deepseek-v4-pro",
+};
+
 export function normalizeProviderModel(providerId: string | undefined, model: string | undefined) {
   const value = (model ?? "").trim();
   if (providerId === "openrouter") return OPENROUTER_MODEL_ALIASES[value] ?? value;
+  if (providerId === "deepseek") return DEEPSEEK_MODEL_ALIASES[value.toLowerCase()] ?? value;
   return value;
 }
 
@@ -110,8 +125,10 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     id: "deepseek",
     label: "DeepSeek",
     baseUrl: "https://api.deepseek.com/v1",
-    defaultModel: "deepseek-chat",
-    fallbackModels: ["deepseek-chat", "deepseek-reasoner"],
+    // V4 line-up: "deepseek-flash" is V4.1-Flash-1017, "deepseek-v4-pro" is
+    // V4-Pro-0813. Legacy names still work but are not shown first.
+    defaultModel: "deepseek-flash",
+    fallbackModels: ["deepseek-flash", "deepseek-v4-pro", "deepseek-chat", "deepseek-reasoner"],
   },
   {
     // Local models: Ollama exposes an OpenAI-compatible endpoint and needs no

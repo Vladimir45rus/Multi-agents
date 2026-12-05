@@ -28,3 +28,22 @@ describe("OpenRouter model presets", () => {
     expect(normalizeProviderModel("anthropic", "anthropic/claude-3.7-sonnet")).toBe("anthropic/claude-3.7-sonnet");
   });
 });
+
+describe("DeepSeek V4 presets", () => {
+  it("offers the current V4 models first", () => {
+    const preset = getProviderPreset("deepseek");
+
+    expect(preset.defaultModel).toBe("deepseek-flash");
+    expect(preset.fallbackModels.slice(0, 2)).toEqual(["deepseek-flash", "deepseek-v4-pro"]);
+  });
+
+  it("maps spelled-out V4 names to the public ids", () => {
+    expect(normalizeProviderModel("deepseek", "deepseek-v4.1-flash")).toBe("deepseek-flash");
+    expect(normalizeProviderModel("deepseek", "deepseek-v4.1-pro")).toBe("deepseek-v4-pro");
+    expect(normalizeProviderModel("deepseek", "DeepSeek-V4-Flash")).toBe("deepseek-flash");
+  });
+
+  it("keeps an unknown model id untouched so the provider can report it", () => {
+    expect(normalizeProviderModel("deepseek", "deepseek-chat")).toBe("deepseek-chat");
+  });
+});

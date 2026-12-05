@@ -690,6 +690,8 @@ export function IdeApp() {
   // Live provider checks: "Проверить всё" asks each configured provider for
   // its model list and shows a real ok/fail state instead of a promise.
   const [providerHealth, setProviderHealth] = useState<Record<string, "ok" | "fail" | "checking">>({});
+  // Явный результат проверки ключа: провайдер либо принял ключ и отдал модели, либо нет.
+  const [keyChecks, setKeyChecks] = useState<Record<string, { status: "ok" | "fail" | "checking"; message: string }>>({});
   const [keyEditing, setKeyEditing] = useState<Record<string, boolean>>({});
   const [memory, setMemory] = useState({ ready: false, files: 0, stack: 0, dependencies: 0, savedTokens: 0, updatedAt: null as string | null });
   const [memoryBusy, setMemoryBusy] = useState(false);
@@ -2258,6 +2260,30 @@ export function IdeApp() {
 
   // Собственный ключ агента имеет приоритет над ключом провайдера и часто
   // остаётся старым после смены общего ключа — даём сбросить его одной кнопкой.
+  async function testProviderKey(providerId: string) {
+    const preset = getProviderPreset(providerId);
+    const draftKey = (apiKeysDraft[providerId] ?? "").trim();
+    setKeyChecks((prev) => ({ ...prev, [providerId]: { status: "checking", message: "" } }));
+    try {
+      const res = await fetch("/api/models", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider: providerId, baseUrl: preset.baseUrl, apiKey: draftKey || undefined, force: true }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as { models?: string[]; source?: string; error?: string };
+      const models = Array.isArray(payload.models) ? payload.models : [];
+      if (res.ok && payload.source === "provider" && models.length) {
+        setModelOptions((prev) => ({ ...prev, [providerId]: models }));
+        setKeyChecks((prev) => ({ ...prev, [providerId]: { status: "ok", message: locale === "ru" ? "ключ принят · моделей " + models.length : "key accepted · " + models.length + " models" } }));
+      } else {
+        const detail = payload.error || (locale === "ru" ? "провайдер отклонил ключ" : "provider rejected the key");
+        setKeyChecks((prev) => ({ ...prev, [providerId]: { status: "fail", message: detail } }));
+      }
+    } catch (e) {
+      setKeyChecks((prev) => ({ ...prev, [providerId]: { status: "fail", message: e instanceof Error ? e.message : "network error" } }));
+    }
+  }
+
   async function resetAgentKey(agentId: number) {
     setBusy(true);
     try {
@@ -4331,6 +4357,26 @@ ${lines.length > 0 ? lines.join("\n") : "_Системных событий не
                     ) : (
                       <span className="rounded-full border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-[9px] text-rose-300">{locale === "ru" ? "не настроен" : "not set"}</span>
                     )}
+                    {provider.id === "deepseek" && (apiKeysDraft[provider.id] ?? "").trim() && !(apiKeysDraft[provider.id] ?? "").trim().startsWith("sk-") ? (
+                      <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[9px] text-amber-300">{locale === "ru" ? "ключ DeepSeek начинается с sk-" : "DeepSeek keys start with sk-"}</span>
+                    ) : null}
+                    {keyChecks[provider.id]?.status === "checking" ? (
+                      <span className="rounded-full border border-[var(--border-default)] px-2 py-0.5 text-[9px] text-[var(--text-muted)]">{locale === "ru" ? "проверяю…" : "testing…"}</span>
+                    ) : keyChecks[provider.id]?.status === "ok" ? (
+                      <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[9px] text-emerald-300">{keyChecks[provider.id].message}</span>
+                    ) : keyChecks[provider.id]?.status === "fail" ? (
+                      <span className="max-w-[240px] truncate rounded-full border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-[9px] text-rose-300" title={keyChecks[provider.id].message}>{keyChecks[provider.id].message}</span>
+                    ) : null}
+                    {data?.settings.apiKeysConfigured?.[provider.id] || (apiKeysDraft[provider.id] ?? "").trim() ? (
+                      <button
+                        type="button"
+                        onClick={() => void testProviderKey(provider.id)}
+                        disabled={keyChecks[provider.id]?.status === "checking"}
+                        className="rounded border border-[var(--border-default)] px-2 py-1 text-[10px] text-[var(--text-secondary)] hover:border-blue-400 disabled:opacity-50"
+                      >
+                        {locale === "ru" ? "Проверить" : "Test"}
+                      </button>
+                    ) : null}
                     {data?.settings.apiKeysConfigured?.[provider.id] ? (
                       <button type="button" onClick={() => { setApiKeysDraft((prev) => ({ ...prev, [provider.id]: "" })); setApiKeysToRemove((prev) => ({ ...prev, [provider.id]: true })); }} className="rounded border border-[var(--border-default)] px-2 py-1 text-[10px] text-[var(--text-secondary)] hover:border-blue-400">
                         {locale === "ru" ? "Заменить" : "Replace"}
