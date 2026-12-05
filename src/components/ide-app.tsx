@@ -2256,6 +2256,34 @@ export function IdeApp() {
     };
   }
 
+  // Собственный ключ агента имеет приоритет над ключом провайдера и часто
+  // остаётся старым после смены общего ключа — даём сбросить его одной кнопкой.
+  async function resetAgentKey(agentId: number) {
+    setBusy(true);
+    try {
+      const res = await fetch("/api/agents/" + agentId, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ removeApiKey: true, locale }),
+      });
+      if (!res.ok) {
+        const payload = (await res.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(payload?.error ?? "error");
+      }
+      setAgentKeyDrafts((prev) => {
+        const next = { ...prev };
+        delete next[agentId];
+        return next;
+      });
+      setStatus(locale === "ru" ? "Свой ключ агента удалён — используется ключ провайдера" : "Agent key removed — using the provider key");
+      await loadWorkspace(selectedFileId, locale);
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : "Error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function saveAgentProfile(agentId: number) {
     const draft = agentDrafts[agentId];
     if (!draft) return;
@@ -4782,6 +4810,25 @@ ${lines.length > 0 ? lines.join("\n") : "_Системных событий не
                       placeholder={agent.apiKeyConfigured ? (locale === "ru" ? "Ключ агента сохранён (введите новый для замены)" : "Agent key saved (type a new one to replace)") : (locale === "ru" ? "Используется глобальный ключ провайдера" : "Using the provider's global key")}
                       className="mb-1 w-full rounded border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1 text-xs"
                     />
+
+                    {agent.apiKeyConfigured ? (
+                      <div className="mb-1 flex items-center gap-1">
+                        <span
+                          className="rounded bg-[#a12828] px-1.5 py-0.5 text-[9px] font-semibold text-white"
+                          title={locale === "ru" ? "Собственный ключ агента перекрывает ключ провайдера. Ошибка 401 чаще всего из-за него." : "The agent key overrides the provider key. A 401 is usually caused by it."}
+                        >
+                          {locale === "ru" ? "свой ключ" : "own key"}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void resetAgentKey(agent.id)}
+                          className="rounded border border-[var(--border-default)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          title={locale === "ru" ? "Удалить собственный ключ и использовать ключ провайдера" : "Remove the agent key and use the provider key"}
+                        >
+                          {locale === "ru" ? "↩ использовать ключ провайдера" : "↩ use provider key"}
+                        </button>
+                      </div>
+                    ) : null}
 
                     <div className="mb-1 grid grid-cols-[1fr_1fr_auto] gap-1">
                       <select
