@@ -9,7 +9,7 @@ import { BrandMark } from "@/components/brand-mark";
 import { TeamMeeting, type MeetingLine, type MeetingStance } from "@/components/team-meeting";
 import { TeamState } from "@/components/team-state";
 import { QuickStart } from "@/components/quick-start";
-import { AgentWorld } from "@/components/agent-world";
+import { PixelOffice } from "@/components/pixel-office";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { hasSseData, parseSseJson } from "@/lib/sse-json";
 import type { AgentIdentity } from "@/lib/agent-identity";
@@ -731,6 +731,18 @@ export function IdeApp() {
   const [paletteQuery, setPaletteQuery] = useState("");
   const [paletteIndex, setPaletteIndex] = useState(0);
   const [newProjectName, setNewProjectName] = useState("");
+  // Реестр проектов (сервер): у каждого проекта свой чат и своя папка.
+  const [projects, setProjects] = useState<Array<{ id: number; name: string; root: string; template: string; lastOpenedAt: number }>>([]);
+  const [activeProjectId, setActiveProjectId] = useState<number | null>(null);
+  const [projectDialogOpen, setProjectDialogOpen] = useState(false);
+  const [projectBusy, setProjectBusy] = useState(false);
+  const [newProjectParent, setNewProjectParent] = useState("C:\\TsarProjects");
+  const [newProjectTemplate, setNewProjectTemplate] = useState("empty");
+  // Сессии внутри проекта: несколько независимых диалогов на одну папку.
+  const [sessions, setSessions] = useState<Array<{ id: number; projectId: number; title: string; updatedAt: number }>>([]);
+  const [activeSessionId, setActiveSessionId] = useState<number | null>(null);
+  const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
+  const [sessionBusy, setSessionBusy] = useState(false);
   const [recentProjects, setRecentProjects] = useState<string[]>(() => {
     if (typeof window === "undefined") return [];
     try {
@@ -1596,6 +1608,8 @@ export function IdeApp() {
     const l: UiLocale = saved === "en" ? "en" : "ru";
     const savedFile = Number(localStorage.getItem("ui-selected-file"));
     const timer = window.setTimeout(() => {
+      void refreshProjects();
+      void refreshSessions();
       void loadWorkspace(Number.isFinite(savedFile) && savedFile > 0 ? savedFile : undefined, l)
         .then(async () => {
           const bridge = (window as unknown as { desktopBridge?: DesktopBridge }).desktopBridge;
@@ -1962,10 +1976,184 @@ export function IdeApp() {
       setStreamingMessages({});
       setOptimisticMessages([]);
       await loadWorkspace(null, locale, { clearSelection: true });
+      void refreshProjects();
     } catch (e) {
       setStatus(e instanceof Error ? e.message : "Failed to connect folder");
     } finally {
       setBusy(false);
+    }
+  }
+
+  /** Подтягивает реестр проектов с сервера. */
+  async function refreshProjects() {
+    try {
+      const response = await fetch("/api/projects", { cache: "no-store" });
+      if (!response.ok) return;
+      const payload = (await response.json()) as {
+        projects?: Array<{ id: number; name: string; root: string; template: string; lastOpenedAt: number }>;
+        activeProjectId?: number | null;
+      };
+      setProjects(payload.projects ?? []);
+      setActiveProjectId(payload.activeProjectId ?? null);
+    } catch {
+      /* список проектов не критичен для работы */
+    }
+  }
+
+  /** Сбрасывает состояние редактора и загружает данные уже другого проекта. */
+  async function applyProjectSwitch(root: string) {
+    setWorkspaceRootDraft(root);
+    setOpenTabs([]);
+    setSelectedFileId(null);
+    setEditorText("");
+    setExpandedDirectories([]);
+    expandedDirectoriesInitializedRef.current = false;
+    setStreamingMessages({});
+    setOptimisticMessages([]);
+    await loadWorkspace(null, locale, { clearSelection: true });
+    await Promise.all([refreshProjects(), refreshSessions()]);
+  }
+
+  /** Подтягивает сессии активного проекта. */
+  async function refreshSessions() {
+    try {
+      const response = await fetch("/api/sessions", { cache: "no-store" });
+      if (!response.ok) return;
+      const payload = (await response.json()) as {
+        sessions?: Array<{ id: number; projectId: number; title: string; updatedAt: number }>;
+        activeSessionId?: number | null;
+      };
+      setSessions(payload.sessions ?? []);
+      setActiveSessionId(payload.activeSessionId ?? null);
+    } catch {
+      /* сессии не критичны для работы редактора */
+    }
+  }
+
+  async function applySessionSwitch() {
+    setStreamingMessages({});
+    setOptimisticMessages([]);
+    await loadWorkspace(null, locale, { clearSelection: true });
+    await refreshSessions();
+  }
+
+  async function createNewSession() {
+    setSessionBusy(true);
+    try {
+      const response = await fetch("/api/sessions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "create" }),
+      });
+      const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+      if (!response.ok) throw new Error(payload?.error ?? "Не удалось создать сессию");
+      setSessionMenuOpen(false);
+      await applySessionSwitch();
+      setStatus(locale === "ru" ? "Сессия создана" : "Session created");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Не удалось создать сессию");
+    } finally {
+      setSessionBusy(false);
+    }
+  }
+
+  async function selectSessionById(sessionId: number) {
+    setSessionBusy(true);
+    try {
+      const response = await fetch("/api/sessions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "select", id: sessionId }),
+      });
+      const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+      if (!response.ok) throw new Error(payload?.error ?? "Не удалось открыть сессию");
+      setSessionMenuOpen(false);
+      await applySessionSwitch();
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Не удалось открыть сессию");
+    } finally {
+      setSessionBusy(false);
+    }
+  }
+
+  async function renameSessionById(sessionId: number, currentTitle: string) {
+    const next = window.prompt(locale === "ru" ? "Название сессии" : "Session title", currentTitle);
+    if (!next?.trim()) return;
+    try {
+      const response = await fetch("/api/sessions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "rename", id: sessionId, title: next }),
+      });
+      if (!response.ok) throw new Error("Не удалось переименовать");
+      await refreshSessions();
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Не удалось переименовать");
+    }
+  }
+
+  async function removeSessionById(sessionId: number) {
+    if (!window.confirm(locale === "ru" ? "Удалить сессию вместе с перепиской?" : "Delete this session with its messages?")) return;
+    setSessionBusy(true);
+    try {
+      const response = await fetch("/api/sessions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "remove", id: sessionId }),
+      });
+      const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+      if (!response.ok) throw new Error(payload?.error ?? "Не удалось удалить сессию");
+      await applySessionSwitch();
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Не удалось удалить сессию");
+    } finally {
+      setSessionBusy(false);
+    }
+  }
+
+  async function openProject(projectId: number) {
+    setBusy(true);
+    try {
+      const response = await fetch("/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "open", id: projectId }),
+      });
+      const payload = (await response.json().catch(() => null)) as { error?: string; root?: string } | null;
+      if (!response.ok) throw new Error(payload?.error ?? "Не удалось открыть проект");
+      await applyProjectSwitch(payload?.root ?? "");
+      setStatus(locale === "ru" ? "Проект открыт" : "Project opened");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Не удалось открыть проект");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createProjectFromDialog() {
+    const name = newProjectName.trim();
+    const parentDir = newProjectParent.trim();
+    if (!name || !parentDir) {
+      setStatus(locale === "ru" ? "Укажи папку и имя проекта" : "Set the folder and project name");
+      return;
+    }
+    setProjectBusy(true);
+    try {
+      const response = await fetch("/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "create", parentDir, name, template: newProjectTemplate }),
+      });
+      const payload = (await response.json().catch(() => null)) as { error?: string; project?: { root: string } } | null;
+      if (!response.ok) throw new Error(payload?.error ?? "Не удалось создать проект");
+      setProjectDialogOpen(false);
+      setNewProjectName("");
+      await applyProjectSwitch(payload?.project?.root ?? "");
+      setStatus(locale === "ru" ? "Проект создан" : "Project created");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Не удалось создать проект");
+    } finally {
+      setProjectBusy(false);
     }
   }
 
@@ -3344,8 +3532,13 @@ ${lines.length > 0 ? lines.join("\n") : "_Системных событий не
     { id: "widget", icon: "📌", label: locale === "ru" ? "Виджет поверх окон" : "Overlay widget", hint: "", run: () => { const bridge = (window as unknown as { desktopBridge?: DesktopBridge }).desktopBridge; bridge?.toggleOverlay?.(); } },
   ].filter((action) => action.label.toLowerCase().includes(paletteQuery.trim().toLowerCase()));
 
+  const activeSessionTitle =
+    sessions.find((session) => session.id === activeSessionId)?.title
+    || (locale === "ru" ? "Основная" : "Main");
+
   const activeProjectName =
-    (workspaceTreeRoot ? workspaceTreeRoot.split(/[\\/]/).filter(Boolean).pop() : "")
+    (projects.find((project) => project.id === activeProjectId)?.name)
+    || (workspaceTreeRoot ? workspaceTreeRoot.split(/[\\/]/).filter(Boolean).pop() : "")
     || data?.settings.workspaceName
     || (locale === "ru" ? "Проект" : "Project");
 
@@ -3469,7 +3662,23 @@ ${lines.length > 0 ? lines.join("\n") : "_Системных событий не
                 <p className="mb-2 truncate text-[10px] text-[var(--text-secondary)]" title={workspaceRootDraft || data?.settings.projectRoot}>
                   {workspaceRootDraft || data?.settings.projectRoot || (locale === "ru" ? "Папка не выбрана" : "No folder selected")}
                 </p>
-                {recentProjects.length > 0 ? (
+                {projects.length > 0 ? (
+                  <div className="mb-1">
+                    <p className="mb-1 text-[9px] uppercase tracking-wide text-[var(--text-secondary)]">{locale === "ru" ? "Проекты" : "Projects"}</p>
+                    {projects.map((project) => (
+                      <button
+                        key={project.id}
+                        type="button"
+                        onClick={() => { setProjectMenuOpen(false); void openProject(project.id); }}
+                        className={"mb-0.5 flex w-full items-center gap-1 rounded px-1 py-1 text-left text-[10px] hover:bg-[var(--bg-hover)] " + (project.id === activeProjectId ? "text-blue-300" : "")}
+                        title={project.root}
+                      >
+                        <span className="shrink-0">{project.id === activeProjectId ? "●" : "○"}</span>
+                        <span className="truncate">{project.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : recentProjects.length > 0 ? (
                   <div className="mb-1">
                     <p className="mb-1 text-[9px] uppercase tracking-wide text-[var(--text-secondary)]">{locale === "ru" ? "Недавние" : "Recent"}</p>
                     {recentProjects.map((projectPath) => (
@@ -3479,8 +3688,11 @@ ${lines.length > 0 ? lines.join("\n") : "_Системных событий не
                     ))}
                   </div>
                 ) : null}
-                <button type="button" onClick={() => { setProjectMenuOpen(false); void pickWorkspaceFolder(); }} className="mb-1 w-full rounded bg-[#1d4ed8] px-2 py-2 text-left text-xs text-white">
-                  📂 {locale === "ru" ? "Открыть папку проекта…" : "Open project folder…"}
+                <button type="button" onClick={() => { setProjectMenuOpen(false); setProjectDialogOpen(true); }} className="mb-1 w-full rounded bg-[#1d4ed8] px-2 py-2 text-left text-xs text-white">
+                  ➕ {locale === "ru" ? "Создать проект…" : "Create project…"}
+                </button>
+                <button type="button" onClick={() => { setProjectMenuOpen(false); void pickWorkspaceFolder(); }} className="mb-1 w-full rounded bg-[var(--bg-panel-alt)] px-2 py-2 text-left text-xs">
+                  📂 {locale === "ru" ? "Открыть существующую папку…" : "Open existing folder…"}
                 </button>
                 <button type="button" onClick={() => { setProjectMenuOpen(false); setTemplateOpen(true); }} className="mb-1 w-full rounded bg-[var(--bg-panel-alt)] px-2 py-2 text-left text-xs">
                   ✨ {locale === "ru" ? "Новый проект из пресета…" : "New project from preset…"}
@@ -3492,6 +3704,59 @@ ${lines.length > 0 ? lines.join("\n") : "_Системных событий не
             </>
           ) : null}
         </div>
+
+        {projectDialogOpen ? (
+          <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true">
+            <div className="w-full max-w-md rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-4 shadow-2xl">
+              <p className="mb-3 text-sm font-semibold">{locale === "ru" ? "Новый проект" : "New project"}</p>
+
+              <label className="mb-1 block text-[10px] uppercase tracking-wide text-[var(--text-secondary)]">{locale === "ru" ? "Где создать (родительская папка)" : "Parent folder"}</label>
+              <input
+                value={newProjectParent}
+                onChange={(event) => setNewProjectParent(event.target.value)}
+                placeholder="C:\\TsarProjects"
+                className="mb-3 w-full rounded border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1.5 text-xs outline-none focus:border-blue-400"
+              />
+
+              <label className="mb-1 block text-[10px] uppercase tracking-wide text-[var(--text-secondary)]">{locale === "ru" ? "Имя папки проекта" : "Project folder name"}</label>
+              <input
+                value={newProjectName}
+                onChange={(event) => setNewProjectName(event.target.value)}
+                placeholder={locale === "ru" ? "например, tsar-podpiski" : "e.g. my-app"}
+                className="mb-3 w-full rounded border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1.5 text-xs outline-none focus:border-blue-400"
+                onKeyDown={(event) => { if (event.key === "Enter") void createProjectFromDialog(); }}
+              />
+
+              <label className="mb-1 block text-[10px] uppercase tracking-wide text-[var(--text-secondary)]">{locale === "ru" ? "Шаблон" : "Template"}</label>
+              <select
+                value={newProjectTemplate}
+                onChange={(event) => setNewProjectTemplate(event.target.value)}
+                className="mb-4 w-full rounded border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1.5 text-xs outline-none focus:border-blue-400"
+              >
+                <option value="empty">{locale === "ru" ? "Пустая папка" : "Empty folder"}</option>
+                <option value="web">Web — React / Vite</option>
+                <option value="telegram">Telegram-бот / Backend API</option>
+                <option value="desktop">Desktop — Electron</option>
+                <option value="mobile">Mobile — Capacitor</option>
+                <option value="all">Web + APK + EXE</option>
+              </select>
+
+              <div className="flex items-center justify-end gap-2">
+                <button type="button" onClick={() => setProjectDialogOpen(false)} className="rounded border border-[var(--border-default)] px-3 py-1.5 text-xs">
+                  {locale === "ru" ? "Отмена" : "Cancel"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void createProjectFromDialog()}
+                  disabled={projectBusy}
+                  className="rounded bg-[#1d4ed8] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
+                >
+                  {projectBusy ? (locale === "ru" ? "Создаю…" : "Creating…") : (locale === "ru" ? "Создать проект" : "Create project")}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
 
         <span className={"hidden rounded-full border px-2.5 py-1 text-[10px] lg:inline-flex " + (busy ? "border-amber-500/40 bg-amber-500/10 text-amber-300" : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300")}>
           {busy ? (locale === "ru" ? "🟡 Выполняется" : "🟡 Running") : (locale === "ru" ? "🟢 Синхронизировано" : "🟢 Synced")}
@@ -3569,16 +3834,13 @@ ${lines.length > 0 ? lines.join("\n") : "_Системных событий не
         {/* Full-height side panels with a central editor/terminal work area. */}
         <div className="workspace-top-row relative flex min-h-0 min-w-0 flex-1 flex-row overflow-hidden">
           {teamTab === "world" ? (
-            <div className="absolute inset-0 z-30 overflow-y-auto bg-[var(--bg-app)] p-3">
-              <AgentWorld
+            <div className="absolute inset-0 z-30 overflow-hidden bg-[var(--bg-app)] p-3">
+              <PixelOffice
                 locale={locale === "en" ? "en" : "ru"}
-                agents={(data?.agents ?? []).map((agent) => ({ id: agent.id, name: agent.name, role: agent.role, color: agent.color ?? "#38bdf8", isActive: agent.isActive }))}
-                lines={meetingLines}
+                agents={(data?.agents ?? []).map((agent) => ({ id: agent.id, name: agent.name, role: agent.role, color: agent.color ?? "#38bdf8", isActive: agent.isActive, apiKeyConfigured: agent.apiKeyConfigured }))}
                 running={chatRunning || pushingToOrchestrator}
-                blockers={meetingLines.filter((line) => line.stance === "blocker").length}
                 task={[...(data?.messages ?? [])].reverse().find((message) => message.senderType === "user")?.content ?? null}
                 onOpenChat={() => setTeamTab("lead")}
-                onRename={(id, name) => void renameAgent(id, name)}
                 onQuickStart={() => setQuickStartOpen(true)}
               />
             </div>
@@ -3727,7 +3989,7 @@ ${lines.length > 0 ? lines.join("\n") : "_Системных событий не
                   autoApprove={Boolean(data?.settings.autoApprove)}
                   changedFiles={taskChanges}
                   blockers={meetingLines.filter((line) => line.stance === "blocker").length}
-                  lastCheck={data?.systemEvents?.find((event) => /release.?ready|проверк|check/i.test(event.message))?.message ?? null}
+                  lastCheck={data?.systemEvents?.find((event) => /release.?ready|проверк|check/i.test(event.message) && !/(HTTP [45]\d\d|ENOENT|ошибк|error|failed|не прошли)/i.test(event.message))?.message ?? null}
                   lastUsage={data?.systemEvents?.find((event) => event.source === "tokens")?.message ?? null}
                   telegramReady={Boolean(data?.settings.telegramTokenConfigured && data?.settings.telegramChatId)}
                   onOpenSettings={() => { setTeamTab("lead"); setSettingsOpen(true); }}
@@ -3757,8 +4019,47 @@ ${lines.length > 0 ? lines.join("\n") : "_Системных событий не
                     ))}
                   </div>
                 <div className="panel-header chat-panel-header">
-                  <div className="chat-panel-title">
-                    <span className="truncate text-[10px] font-normal text-[var(--text-muted)]">{locale === "ru" ? "диалог с Главным" : "Lead dialogue"}</span>
+                  <div className="chat-panel-title relative">
+                    <button
+                      type="button"
+                      onClick={() => setSessionMenuOpen((value) => !value)}
+                      className="flex max-w-[190px] items-center gap-1 truncate rounded border border-[var(--border-default)] bg-[var(--bg-app)] px-1.5 py-0.5 text-[10px] hover:border-blue-400"
+                      title={locale === "ru" ? "Сессии проекта: несколько диалогов на одну папку" : "Project sessions"}
+                    >
+                      <span className="shrink-0">🧵</span>
+                      <span className="truncate">{activeSessionTitle}</span>
+                      <span className="shrink-0 text-[8px] opacity-60">▾</span>
+                    </button>
+                    {sessionMenuOpen ? (
+                      <>
+                        <button type="button" aria-label="close" onClick={() => setSessionMenuOpen(false)} className="fixed inset-0 z-40 cursor-default" />
+                        <div className="absolute left-0 top-7 z-50 w-64 rounded border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5 shadow-2xl">
+                          <p className="mb-1 text-[9px] uppercase tracking-wide text-[var(--text-secondary)]">{locale === "ru" ? "Сессии проекта" : "Project sessions"}</p>
+                          {sessions.map((session) => (
+                            <div key={session.id} className={"mb-0.5 flex items-center gap-1 rounded px-1 " + (session.id === activeSessionId ? "bg-[var(--bg-hover)] text-blue-300" : "")}>
+                              <button
+                                type="button"
+                                onClick={() => void selectSessionById(session.id)}
+                                className="flex-1 truncate py-1 text-left text-[10px]"
+                                title={session.title}
+                              >
+                                {session.id === activeSessionId ? "● " : "○ "}{session.title}
+                              </button>
+                              <button type="button" onClick={() => void renameSessionById(session.id, session.title)} title={locale === "ru" ? "Переименовать" : "Rename"} className="px-1 text-[10px] opacity-70 hover:opacity-100">✏️</button>
+                              <button type="button" onClick={() => void removeSessionById(session.id)} title={locale === "ru" ? "Удалить" : "Delete"} className="px-1 text-[10px] opacity-70 hover:opacity-100">🗑️</button>
+                            </div>
+                          ))}
+                          <button
+                            type="button"
+                            onClick={() => void createNewSession()}
+                            disabled={sessionBusy}
+                            className="mt-1 w-full rounded bg-[#1d4ed8] px-2 py-1.5 text-left text-[10px] font-semibold text-white disabled:opacity-60"
+                          >
+                            ➕ {locale === "ru" ? "Новая сессия" : "New session"}
+                          </button>
+                        </div>
+                      </>
+                    ) : null}
                     <span className={`shrink-0 whitespace-nowrap rounded-full border px-1.5 py-0.5 text-[9px] ${contextStats.compressed ? "border-amber-500/40 bg-amber-500/10 text-amber-300" : "border-slate-600 text-slate-400"}`}>Память: {contextStats.percent}%{contextStats.compressed ? " | Сжато" : ""}</span>
                   </div>
                   <div className="chat-panel-actions relative">

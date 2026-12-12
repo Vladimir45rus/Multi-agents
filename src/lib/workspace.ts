@@ -39,8 +39,21 @@ import { buildProjectContext, type ProjectContextInput } from "@/lib/project-con
 import { recordSystemEvent } from "@/lib/system-events";
 import { resolveWithinRoot } from "@/lib/workspace-paths";
 import { CHAT_TOOL_NAMES, executeToolCall, filterToolDefinitions, isReadOnlyTool, parseToolCall, toolResultMessage } from "@/lib/agent-tools";
+import { activeProjectId, ensureProjectsBootstrap } from "@/lib/projects";
+import { ensureSessionBootstrap, maybeAutoTitleSession } from "@/lib/sessions";
 
 const execFileAsync = promisify(execFile);
+
+/** Идентификатор проекта для запросов чата (-1 = «ничего не найдено»). */
+async function chatProjectId(): Promise<number> {
+  return (await activeProjectId()) ?? -1;
+}
+
+/** Активная сессия внутри проекта (-1 = «ничего не найдено»). */
+async function chatSessionId(): Promise<number> {
+  const projectId = await activeProjectId();
+  return (await ensureSessionBootstrap(projectId ?? null)) ?? -1;
+}
 
 const ROLE_COLORS: Record<string, string> = {
   main: "#8b5cf6",
@@ -476,13 +489,24 @@ export async function pushMessage(payload: {
   const storedMetadata = payload.toChat
     ? { ...(payload.metadata ?? {}), systemVisible: true as const }
     : (payload.metadata ?? {});
+  const [messageProjectId, messageSessionId] = await Promise.all([activeProjectId(), chatSessionId()]);
   const [inserted] = await db.insert(chatMessages).values({
+    // Чат принадлежит активному проекту и активной сессии: при переключении
+    // проекта история одного проекта не подмешивается в другой.
+    projectId: messageProjectId,
+    sessionId: messageSessionId,
     chatChannel: payload.chatChannel,
     senderType: payload.senderType,
     agentName: payload.agentName,
     content: displayContent,
     metadata: storedMetadata,
   }).returning({ id: chatMessages.id });
+
+  // Автоназвание сессии: первая реплика пользователя даёт ей осмысленное имя,
+  // чтобы в списке не было пяти «Основная».
+  if (payload.senderType === "user" && messageSessionId) {
+    await maybeAutoTitleSession(messageSessionId, payload.content).catch(() => undefined);
+  }
   return { id: inserted.id };
 }
 
@@ -716,17 +740,20 @@ export async function ensureWorkspaceBootstrap() {
     }
   }
 
-  // Flood fix: the welcome message is written ONCE per installation (guarded
-  // by system_events), not once per "empty chat" — clearing the chat history
-  // used to re-trigger it on every snapshot poll and flood the logs.
-  const existingMessages = await db.select().from(chatMessages).limit(1);
+  // Flood fix: the welcome message is written ONCE per project (guarded by a
+  // system_events flag), not once per "empty chat" — clearing the chat used to
+  // re-trigger it on every snapshot poll. Each new project gets its own welcome.
+  const bootstrapProjectId = (await activeProjectId()) ?? -1;
+  const existingMessages = await db.select().from(chatMessages)
+    .where(eq(chatMessages.projectId, bootstrapProjectId)).limit(1);
   const isFreshWorkspace = existingMessages.length === 0;
+  const welcomeFlagMessage = `workspace-welcome-sent:${bootstrapProjectId}`;
   const [welcomeFlag] = await db.select({ id: systemEvents.id })
     .from(systemEvents)
-    .where(and(eq(systemEvents.source, "workspace"), eq(systemEvents.message, "workspace-welcome-sent")))
+    .where(and(eq(systemEvents.source, "workspace"), eq(systemEvents.message, welcomeFlagMessage)))
     .limit(1);
   if (isFreshWorkspace && !welcomeFlag) {
-    await db.insert(systemEvents).values({ level: "info", source: "workspace", message: "workspace-welcome-sent", details: "" });
+    await db.insert(systemEvents).values({ level: "info", source: "workspace", message: welcomeFlagMessage, details: "" });
     await pushMessage({
       chatChannel: "group",
       senderType: "system",
@@ -743,6 +770,11 @@ export async function ensureWorkspaceBootstrap() {
       status: "success",
     });
   }
+
+  // Реестр проектов: создаём запись для текущей папки и привязываем legacy-чат.
+  const bootstrappedProjectId = await ensureProjectsBootstrap();
+  // И сессию внутри проекта: чат живёт в сессии, а не в проекте целиком.
+  await ensureSessionBootstrap(bootstrappedProjectId);
 }
 
 export async function getWorkspaceSnapshot(options?: { includeFileContent?: boolean }): Promise<WorkspaceSnapshot> {
@@ -756,8 +788,16 @@ export async function getWorkspaceSnapshot(options?: { includeFileContent?: bool
   const historyRows = await db.select().from(fileHistory).orderBy(desc(fileHistory.id)).limit(100);
   // Audit H5: the snapshot is polled by the UI every few seconds, so the chat
   // history must stay bounded — it used to grow without any limit.
-  const messageRows = (await db.select().from(chatMessages).orderBy(desc(chatMessages.id)).limit(400)).reverse();
-  const terminalRows = await db.select().from(terminalEntries).orderBy(desc(terminalEntries.id)).limit(30);
+  // Мультипроектность: в снапшот попадает только чат активной сессии.
+  const snapshotSessionId = await chatSessionId();
+  const messageRows = (await db.select().from(chatMessages)
+    .where(eq(chatMessages.sessionId, snapshotSessionId))
+    .orderBy(desc(chatMessages.id))
+    .limit(400)).reverse();
+  const terminalRows = await db.select().from(terminalEntries)
+    .where(eq(terminalEntries.projectId, await chatProjectId()))
+    .orderBy(desc(terminalEntries.id))
+    .limit(30);
   const systemEventRows = await db.select().from(systemEvents).orderBy(desc(systemEvents.id)).limit(100);
   const findingRows = await db.select().from(analysisFindings).orderBy(desc(analysisFindings.id)).limit(80);
 
@@ -915,14 +955,17 @@ export async function updateWorkspaceSettings(payload: {
 
 export async function clearChatHistory(channel?: ChatChannel) {
   await ensureWorkspaceBootstrap();
-  if (channel) await db.delete(chatMessages).where(eq(chatMessages.chatChannel, channel));
-  else await db.delete(chatMessages);
+  const sessionId = await chatSessionId();
+  // Очистка затрагивает только чат текущей сессии текущего проекта.
+  await db.delete(chatMessages).where(channel
+    ? and(eq(chatMessages.sessionId, sessionId), eq(chatMessages.chatChannel, channel))
+    : eq(chatMessages.sessionId, sessionId));
   await recordSystemEvent("info", "chat", channel ? `Chat history cleared: ${channel}` : "All chat history cleared");
 }
 
 export async function clearTerminalHistory() {
   await ensureWorkspaceBootstrap();
-  await db.delete(terminalEntries);
+  await db.delete(terminalEntries).where(eq(terminalEntries.projectId, await chatProjectId()));
   await recordSystemEvent("info", "terminal", "Terminal history cleared");
 }
 
@@ -1326,10 +1369,11 @@ async function gatewayHistory(channel: ChatChannel, beforeMessageId?: number, re
   // other's replies to it — otherwise the second agent parrots the first
   // agent's roll call ("3. Главный агент (я)" from the Advisor). The history
   // is cut strictly BEFORE the current round started.
+  const sessionId = await chatSessionId();
   const rows = await db.select().from(chatMessages)
     .where(beforeMessageId
-      ? and(eq(chatMessages.chatChannel, channel), lt(chatMessages.id, beforeMessageId))
-      : eq(chatMessages.chatChannel, channel))
+      ? and(eq(chatMessages.chatChannel, channel), eq(chatMessages.sessionId, sessionId), lt(chatMessages.id, beforeMessageId))
+      : and(eq(chatMessages.chatChannel, channel), eq(chatMessages.sessionId, sessionId)))
     .orderBy(desc(chatMessages.id))
     .limit(100);
   const messages: GatewayMessage[] = rows.reverse().map((row) => ({

@@ -1,10 +1,33 @@
 import { index, integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import type { AgentIdentity } from "@/lib/agent-identity";
 
+// Реестр проектов: каждый проект — своя папка, свой чат и свои настройки.
+// Раньше приложение знало ровно один workspace (workspace_settings.project_root),
+// из-за чего чат и история смешивались между папками.
+export const projects = sqliteTable("projects", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  name: text("name").notNull(),
+  root: text("root").notNull().unique(),
+  template: text("template").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().defaultNow(),
+  lastOpenedAt: integer("last_opened_at", { mode: "timestamp_ms" }).notNull().defaultNow(),
+});
+
+// Сессии внутри проекта: несколько независимых диалогов на одну папку.
+export const chatSessions = sqliteTable("chat_sessions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  projectId: integer("project_id").notNull(),
+  title: text("title").notNull().default("Основная"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().defaultNow(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().defaultNow(),
+});
+
 export const workspaceSettings = sqliteTable("workspace_settings", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   workspaceName: text("workspace_name").notNull().default("Multi-Agent Code Studio"),
   projectRoot: text("project_root").notNull().default(""),
+  activeProjectId: integer("active_project_id"),
+  activeSessionId: integer("active_session_id"),
   mainCoderAgentId: integer("main_coder_agent_id"),
   apiKeys: text("api_keys", { mode: "json" }).$type<Record<string, string>>().notNull().default({}),
   githubToken: text("github_token").notNull().default(""),
@@ -75,6 +98,11 @@ export const projectFiles = sqliteTable("project_files", {
 
 export const chatMessages = sqliteTable("chat_messages", {
   id: integer("id").primaryKey({ autoIncrement: true }),
+  // Проект, к которому относится сообщение. NULL — legacy-сообщения,
+  // которые бутстрап привязывает к первому проекту.
+  projectId: integer("project_id"),
+  // Сессия внутри проекта: «Основная», «Ветка про авторизацию» и т.д.
+  sessionId: integer("session_id"),
   chatChannel: text("chat_channel").notNull().default("group"),
   senderType: text("sender_type").notNull(),
   agentName: text("agent_name"),
@@ -90,6 +118,8 @@ export const chatMessages = sqliteTable("chat_messages", {
 }, (table) => [
   // Fix: hot-path indexes for chat history lookups (channel filter + ordering).
   index("chat_messages_channel_id_idx").on(table.chatChannel, table.id),
+  // Chat is scoped per project: history lookups always filter by project first.
+  index("chat_messages_project_channel_idx").on(table.projectId, table.chatChannel, table.id),
 ]);
 
 export const systemEvents = sqliteTable("system_events", {
@@ -103,6 +133,9 @@ export const systemEvents = sqliteTable("system_events", {
 
 export const terminalEntries = sqliteTable("terminal_entries", {
   id: integer("id").primaryKey({ autoIncrement: true }),
+  // История терминала привязана к проекту: команды одного проекта не
+  // подмешиваются в терминал другого.
+  projectId: integer("project_id"),
   command: text("command").notNull(),
   output: text("output").notNull(),
   status: text("status").notNull().default("success"),

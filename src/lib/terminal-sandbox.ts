@@ -8,6 +8,8 @@ import { agents, terminalEntries } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { getWorkspaceRoot } from "@/lib/workspace-files";
 import { parseCommand } from "@/lib/terminal-command";
+import { decodeTerminalChunk } from "@/lib/terminal-output";
+import { activeProjectId } from "@/lib/projects";
 
 type Locale = "ru" | "en";
 
@@ -66,7 +68,7 @@ export async function runSandboxCommand(command: string, locale: Locale = "ru", 
         truncated = true;
         return;
       }
-      output += chunk.toString().slice(0, MAX_OUTPUT_BYTES - output.length);
+      output += decodeTerminalChunk(chunk).slice(0, MAX_OUTPUT_BYTES - output.length);
       if (output.length >= MAX_OUTPUT_BYTES) truncated = true;
     };
 
@@ -90,7 +92,13 @@ export async function runSandboxCommand(command: string, locale: Locale = "ru", 
   });
 
   const displayCommand = command.trim();
-  await db.insert(terminalEntries).values({ command: displayCommand, output: result.output, status: result.status });
+  // Терминал проекта: история команд не смешивается между проектами.
+  await db.insert(terminalEntries).values({
+    projectId: await activeProjectId(),
+    command: displayCommand,
+    output: result.output,
+    status: result.status,
+  });
 
   if (result.status === "error") throw new Error(result.output || t(locale, "Не удалось запустить команду", "Failed to start command"));
   return { ...result, root };

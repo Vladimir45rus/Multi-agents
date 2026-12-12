@@ -1,4 +1,5 @@
 import { connectWorkspaceDirectory, getWorkspaceRoot } from "@/lib/workspace-files";
+import { registerProject } from "@/lib/projects";
 import { recordSystemEvent } from "@/lib/system-events";
 import { recordApiError } from "@/lib/api-errors";
 import { mobileAccessError } from "@/lib/mobile-auth";
@@ -27,6 +28,9 @@ export async function PUT(request: Request) {
       return Response.json({ error: "directory is required" }, { status: 400 });
     }
     const result = await connectWorkspaceDirectory(body.directory);
+    // Любая открытая папка становится проектом в реестре: так переключение
+    // проектов и чат по проекту работают и для папок, открытых из проводника.
+    await registerProject(result.root).catch(() => undefined);
     await recordSystemEvent("success", "workspace", `Workspace connected: ${result.root}`);
     return Response.json({ ok: true, ...result });
   } catch (error) {

@@ -94,6 +94,17 @@ export function PreviewModal({ open, url, loading = false, locale = "ru", onClos
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const ru = locale === "ru";
 
+  // Escape closes the full-screen preview: otherwise it traps the user, because
+  // the panel covers the whole editor and has no other keyboard exit.
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
   const proxied = url.startsWith(PROXY_PREFIX);
   const frameUrl = visualMode && !proxied ? PROXY_PREFIX : url;
 

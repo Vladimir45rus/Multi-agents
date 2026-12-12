@@ -77,6 +77,32 @@ export async function runMigrations() {
   // поэтому досоздаём идемпотентно (ошибка «duplicate column» игнорируется).
   for (const statement of [
     "ALTER TABLE agents ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT 'auto'",
+    // Мультипроектность: реестр проектов + привязка чата к проекту.
+    `CREATE TABLE IF NOT EXISTS projects (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      root TEXT NOT NULL UNIQUE,
+      template TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL DEFAULT 0,
+      last_opened_at INTEGER NOT NULL DEFAULT 0
+    )`,
+    "ALTER TABLE workspace_settings ADD COLUMN active_project_id INTEGER",
+    "ALTER TABLE chat_messages ADD COLUMN project_id INTEGER",
+    "CREATE INDEX IF NOT EXISTS chat_messages_project_channel_idx ON chat_messages(project_id, chat_channel, id)",
+    // Сессии внутри проекта.
+    `CREATE TABLE IF NOT EXISTS chat_sessions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id INTEGER NOT NULL,
+      title TEXT NOT NULL DEFAULT 'Основная',
+      created_at INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL DEFAULT 0
+    )`,
+    "ALTER TABLE workspace_settings ADD COLUMN active_session_id INTEGER",
+    "ALTER TABLE chat_messages ADD COLUMN session_id INTEGER",
+    "CREATE INDEX IF NOT EXISTS chat_messages_session_channel_idx ON chat_messages(session_id, chat_channel, id)",
+    // История терминала — в рамках проекта.
+    "ALTER TABLE terminal_entries ADD COLUMN project_id INTEGER",
+    "CREATE INDEX IF NOT EXISTS terminal_entries_project_idx ON terminal_entries(project_id, id)",
   ]) {
     try { sqlite.exec(statement); } catch { /* уже есть */ }
   }
