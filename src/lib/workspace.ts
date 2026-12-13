@@ -1,4 +1,4 @@
-﻿import "server-only";
+import "server-only";
 
 import { execFile } from "node:child_process";
 import { lookup as dnsLookup } from "node:dns/promises";
@@ -1160,6 +1160,9 @@ export async function updateAgentProfile(
   if (nextRole === "main" && agent.role !== "main") {
     await assignMainCoder(agentId, activeLocale);
   } else {
+    // Метка «профиль обновлён»: снимает с агента статус «офлайн» после ошибки
+    // провайдера — пользователь уже поменял ключ/модель, ждать 10 минут незачем.
+    await recordSystemEvent("info", compact(payload.name) || agent.name, PROFILE_UPDATED_EVENT).catch(() => undefined);
     await pushMessage({
       chatChannel: "group",
       senderType: "system",
@@ -1372,6 +1375,8 @@ export async function rollbackFileContent(fileId: number, actorAgentId: number, 
 
 const CHAT_CONTEXT_MESSAGE_LIMIT = 20;
 const CHAT_CONTEXT_RECENT_MESSAGES = 5;
+/** Служебная метка в system_events: профиль агента обновили (ключ/модель). */
+const PROFILE_UPDATED_EVENT = "agent-profile-updated";
 
 function estimateMessageTokens(message: GatewayMessage) {
   return Math.max(1, Math.ceil(message.content.length / 4));
@@ -1438,17 +1443,24 @@ async function getOfflineAgentNames(knownAgents: readonly string[] = []): Promis
   try {
     const cutoff = Date.now() - 10 * 60_000;
     const recentEvents = await db
-      .select({ source: systemEvents.source, level: systemEvents.level, createdAt: systemEvents.createdAt })
+      .select({ source: systemEvents.source, level: systemEvents.level, message: systemEvents.message, createdAt: systemEvents.createdAt })
       .from(systemEvents)
       .orderBy(desc(systemEvents.id))
-      .limit(50);
+      .limit(80);
+    // Если профиль агента правили после ошибки (сменили провайдера, модель или
+    // ключ), старая ошибка больше не говорит о его доступности: иначе агент
+    // висит «офлайн» ещё 10 минут после того, как всё починили.
+    const lastProfileUpdate = new Map<string, number>();
+    for (const event of recentEvents) {
+      if (event.message !== PROFILE_UPDATED_EVENT) continue;
+      lastProfileUpdate.set(event.source, new Date(event.createdAt).getTime());
+    }
     for (const event of recentEvents) {
       if (event.level !== "error") continue;
-      if (new Date(event.createdAt).getTime() < cutoff) continue;
-      // Audit M12: only agent sources count. A failed terminal command or a
-      // GitHub push used to put "terminal"/"github" into the offline set, and
-      // an unrelated error could knock an agent out for ten minutes.
       if (allowed.size > 0 && !allowed.has(event.source)) continue;
+      const at = new Date(event.createdAt).getTime();
+      if (at < cutoff) continue;
+      if (at <= (lastProfileUpdate.get(event.source) ?? 0)) continue;
       offline.add(event.source);
     }
   } catch { /* best-effort */ }
@@ -2321,7 +2333,47 @@ async function* runAgentRound(
   // it would just burn the full 5-minute per-agent timeout again and freeze the
   // round; the Lead's coverage rule already takes over its role instead.
   const offlineNames = await getOfflineAgentNames(activeAgents.map((a) => a.name));
-  const runnableAgents = uniqueAgents.filter((a) => a.role === "main" || !offlineNames.has(a.name));
+  let runnableAgents = uniqueAgents.filter((a) => a.role === "main" || !offlineNames.has(a.name));
+
+  // Молчание — худший UX: агент без ключа не должен «тихо» исчезать из раунда.
+  // Убираем его и говорим в чат, кого именно не хватает и почему.
+  const missingKeyNames: string[] = [];
+  if (channel === "group" && !options.logOnly) {
+    const ready: typeof runnableAgents = [];
+    for (const agent of runnableAgents) {
+      if (agent.role === "main") {
+        ready.push(agent);
+        continue;
+      }
+      const key = await getAgentProviderKey(agent).catch(() => "");
+      if (key) ready.push(agent);
+      else missingKeyNames.push(`${agent.name} (${getProviderPreset(agent.provider).label})`);
+    }
+    runnableAgents = ready;
+  }
+
+  const silentNames = uniqueAgents
+    .filter((agent) => agent.role !== "main" && !runnableAgents.some((candidate) => candidate.id === agent.id))
+    .map((agent) => agent.name);
+  const offlineOnly = silentNames.filter((name) => offlineNames.has(name));
+
+  if (channel === "group" && !options.logOnly && (missingKeyNames.length > 0 || offlineOnly.length > 0)) {
+    const parts: string[] = [];
+    if (missingKeyNames.length > 0) parts.push(`${t(activeLocale, "нет ключа", "no API key")}: ${missingKeyNames.join(", ")}`);
+    if (offlineOnly.length > 0) parts.push(`${t(activeLocale, "недавняя ошибка провайдера", "recent provider error")}: ${offlineOnly.join(", ")}`);
+    await pushMessage({
+      chatChannel: "group",
+      senderType: "system",
+      agentName: "System",
+      toChat: true,
+      content: t(
+        activeLocale,
+        `⚠️ Не ответят в этом раунде — ${parts.join("; ")}. Ключи добавляются в «Настройках», профиль агента — в панели агентов.`,
+        `⚠️ Not replying this round — ${parts.join("; ")}. Add keys in Settings, edit the agent profile in the agents panel.`,
+      ),
+    }).catch(() => undefined);
+  }
+
   const isMultiAgent = runnableAgents.length > 1;
 
   // Hang fix: one slow/broken provider (e.g., a custom Ollama endpoint that

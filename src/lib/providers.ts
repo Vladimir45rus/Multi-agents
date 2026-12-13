@@ -38,6 +38,9 @@ export function normalizeProviderModel(providerId: string | undefined, model: st
   const value = (model ?? "").trim();
   if (providerId === "openrouter") return OPENROUTER_MODEL_ALIASES[value] ?? value;
   if (providerId === "deepseek") return DEEPSEEK_MODEL_ALIASES[value.toLowerCase()] ?? value;
+  // Google: OpenAI-совместимый endpoint принимает «gemini-2.0-flash», а список
+  // моделей отдаёт имена с префиксом «models/» — иначе запрос падает 404.
+  if (providerId === "google") return value.replace(/^models\//i, "");
   return value;
 }
 
