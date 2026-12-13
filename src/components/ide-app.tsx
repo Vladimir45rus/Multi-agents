@@ -1935,8 +1935,14 @@ export function IdeApp() {
     setStatus(dict[next].synced);
   }
 
-  async function pickWorkspaceFolder() {
+  /** Открывает внешнюю ссылку: в Electron — в системном браузере. */
+  function openExternalUrl(url: string) {
     const bridge = (window as unknown as { desktopBridge?: DesktopBridge }).desktopBridge;
+    if (bridge?.openExternal) void bridge.openExternal(url);
+    else window.open(url, "_blank", "noreferrer");
+  }
+
+  async function pickWorkspaceFolder() {    const bridge = (window as unknown as { desktopBridge?: DesktopBridge }).desktopBridge;
     if (!bridge) {
       setStatus(t.connectFolder);
       return;
@@ -4623,6 +4629,16 @@ ${lines.length > 0 ? lines.join("\n") : "_Системных событий не
                   <div className="w-[140px] shrink-0">
                     <p className="text-xs font-semibold text-white">{provider.label}</p>
                     <p className="text-[9px] text-[var(--text-muted)]">{provider.id === "ollama" ? (locale === "ru" ? "локально" : "local") : (locale === "ru" ? "основной" : "primary")}</p>
+                    {provider.apiKeyUrl ? (
+                      <button
+                        type="button"
+                        onClick={() => openExternalUrl(provider.apiKeyUrl as string)}
+                        className="mt-0.5 text-[9px] text-[var(--text-accent)] underline hover:text-white"
+                        title={locale === "ru" ? `Открыть страницу ключей ${provider.label}` : `Open ${provider.label} key page`}
+                      >
+                        🔑 {locale === "ru" ? "получить ключ" : "get key"}
+                      </button>
+                    ) : null}
                   </div>
                   <div className="min-w-[160px] flex-1">
                     {provider.id === "ollama" ? (
@@ -5147,6 +5163,11 @@ ${lines.length > 0 ? lines.join("\n") : "_Системных событий не
                       )}
                     </select>
 
+                    {getProviderPreset(draft.provider).apiKeyUrl ? (
+                      <button type="button" onClick={() => openExternalUrl(getProviderPreset(draft.provider).apiKeyUrl as string)} className="mb-1 text-[9px] text-[var(--text-accent)] underline hover:text-white">
+                        🔑 {locale === "ru" ? `получить ключ ${getProviderPreset(draft.provider).label}` : `get ${getProviderPreset(draft.provider).label} key`}
+                      </button>
+                    ) : null}
                     <input value={draft.baseUrl} onChange={(e) => setAgentDrafts((prev) => ({ ...prev, [agent.id]: { ...draft, baseUrl: e.target.value } }))} placeholder={t.baseUrl} className="mb-1 w-full rounded border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1 text-xs" />
 
                     <input
@@ -5329,6 +5350,11 @@ ${lines.length > 0 ? lines.join("\n") : "_Системных событий не
                           )}
                         </select>
                       </label>
+                      {getProviderPreset(newAgent.provider).apiKeyUrl ? (
+                        <button type="button" onClick={() => openExternalUrl(getProviderPreset(newAgent.provider).apiKeyUrl as string)} className="mb-1 text-[9px] text-[var(--text-accent)] underline hover:text-white">
+                          🔑 {locale === "ru" ? `получить ключ ${getProviderPreset(newAgent.provider).label}` : `get ${getProviderPreset(newAgent.provider).label} key`}
+                        </button>
+                      ) : null}
                       <input value={newAgent.baseUrl} onChange={(e) => setNewAgent((p) => ({ ...p, baseUrl: e.target.value }))} placeholder={t.baseUrl} className="mb-1 w-full rounded border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1 text-xs" />
                       <div className="mb-1 grid grid-cols-[1fr_1fr_auto] gap-1">
                         <select

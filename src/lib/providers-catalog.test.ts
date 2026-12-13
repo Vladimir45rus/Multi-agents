@@ -32,6 +32,14 @@ describe("provider catalog", () => {
     expect(getProviderPreset("unknown-provider").id).toBe("custom");
   });
 
+  it("gives cloud providers a page to get an API key", () => {
+    const local = new Set(["ollama", "lmstudio", "vllm", "mock", "custom"]);
+    for (const preset of PROVIDER_PRESETS) {
+      if (local.has(preset.id)) continue;
+      expect(preset.apiKeyUrl, preset.id).toMatch(/^https:\/\//);
+    }
+  });
+
   it("normalizes Google model ids from the native list", () => {
     expect(normalizeProviderModel("google", "models/gemini-2.5-pro")).toBe("gemini-2.5-pro");
     expect(normalizeProviderModel("google", "gemini-2.0-flash")).toBe("gemini-2.0-flash");

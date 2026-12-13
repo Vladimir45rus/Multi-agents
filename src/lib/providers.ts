@@ -5,6 +5,8 @@ export type ProviderPreset = {
   defaultModel: string;
   fallbackModels: string[];
   supportsPublicModels?: boolean;
+  /** Официальная страница, где пользователь берёт API-ключ. */
+  apiKeyUrl?: string;
 };
 
 export const OPENROUTER_MODEL_IDS = [
@@ -259,8 +261,40 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
   },
 ];
 
-export const PROVIDER_BY_ID = Object.fromEntries(PROVIDER_PRESETS.map((provider) => [provider.id, provider]));
+// Официальные страницы получения ключей: в настройках рядом с полем ключа
+// появляется ссылка «получить ключ», чтобы не искать по интернету.
+const API_KEY_PAGES: Record<string, string> = {
+  openrouter: "https://openrouter.ai/keys",
+  openai: "https://platform.openai.com/api-keys",
+  anthropic: "https://console.anthropic.com/settings/keys",
+  google: "https://aistudio.google.com/apikey",
+  deepseek: "https://platform.deepseek.com/api_keys",
+  groq: "https://console.groq.com/keys",
+  mistral: "https://console.mistral.ai/api-keys/",
+  together: "https://api.together.xyz/settings/api-keys",
+  fireworks: "https://fireworks.ai/account/api-keys",
+  perplexity: "https://www.perplexity.ai/settings/api",
+  cerebras: "https://cloud.cerebras.ai/",
+  qwen: "https://bailian.console.aliyun.com/",
+  sambanova: "https://cloud.sambanova.ai/apis",
+  siliconflow: "https://cloud.siliconflow.cn/account/ak",
+  moonshot: "https://platform.moonshot.ai/console/api-keys",
+  zhipu: "https://open.bigmodel.cn/usercenter/apikeys",
+  minimax: "https://platform.minimaxi.com/user-center/basic-information/interface-key",
+  nvidia: "https://build.nvidia.com/",
+  deepinfra: "https://deepinfra.com/dash/api_keys",
+  cohere: "https://dashboard.cohere.com/api-keys",
+  nebius: "https://studio.nebius.ai/settings/api-keys",
+  novita: "https://novita.ai/settings/key-management",
+  xai: "https://console.x.ai/",
+};
 
+for (const preset of PROVIDER_PRESETS) {
+  const page = API_KEY_PAGES[preset.id];
+  if (page) preset.apiKeyUrl = page;
+}
+
+export const PROVIDER_BY_ID = Object.fromEntries(PROVIDER_PRESETS.map((provider) => [provider.id, provider]));
 export function getProviderPreset(providerId: string | undefined) {
   return PROVIDER_BY_ID[providerId ?? ""] ?? PROVIDER_BY_ID.custom;
 }
