@@ -153,6 +153,8 @@ export function PixelOffice({ locale, agents, running, task, onOpenChat, onQuick
   const [stains, setStains] = useState<Stain[]>([]);
   const [customNames, setCustomNames] = useState<Record<string, string>>(() => loadCustomNames());
   const [renamingId, setRenamingId] = useState<number | null>(null);
+  // Карточка агента: клик по человечку показывает карточку, а не уводит с «Мира».
+  const [cardId, setCardId] = useState<number | null>(null);
   const [editMode, setEditMode] = useState(false);
   const [brush, setBrush] = useState<TileBrush>('wall');
   const panRef = useRef({ x: 0, y: 0 });
@@ -487,7 +489,7 @@ export function PixelOffice({ locale, agents, running, task, onOpenChat, onQuick
   const activeCount = roster.filter((entry) => entry.isActive).length;
   const copy = locale === 'en'
     ? { title: 'Office', empty: 'The office is empty', hint: 'Click an agent to open the chat', zoom: 'Zoom' }
-    : { title: 'Офис', empty: 'В офисе пока никого', hint: 'Кликни по агенту, чтобы открыть чат', zoom: 'Масштаб' };
+    : { title: 'Офис', empty: 'В офисе пока никого', hint: 'Клик по имени внизу — карточка агента; чат открывается кнопкой', zoom: 'Масштаб' };
 
   if (error) {
     return (
@@ -511,7 +513,7 @@ export function PixelOffice({ locale, agents, running, task, onOpenChat, onQuick
     <div ref={containerRef} className="relative h-full min-h-[320px] w-full overflow-hidden rounded-xl border border-[var(--border-default)] bg-[#14141c]">
       <OfficeCanvas
         officeState={office}
-        onClick={onOpenChat}
+        onClick={noop}
         isEditMode={false}
         editorState={editorState}
         onEditorTileAction={noop}
@@ -684,7 +686,10 @@ export function PixelOffice({ locale, agents, running, task, onOpenChat, onQuick
               <button
                 key={entry.id}
                 type="button"
-                onClick={() => office.selectAndFollow(entry.id)}
+                onClick={() => {
+                  office.selectAndFollow(entry.id);
+                  setCardId((current) => (current === entry.id ? null : entry.id));
+                }}
                 onDoubleClick={() => setRenamingId(entry.id)}
                 title={`${entry.name} · ${entry.role} — двойной клик, чтобы переименовать`}
                 className={
@@ -714,6 +719,37 @@ export function PixelOffice({ locale, agents, running, task, onOpenChat, onQuick
           </button>
         </div>
       </div>
+
+      {cardId !== null ? (() => {
+        const entry = roster.find((candidate) => candidate.id === cardId);
+        if (!entry) return null;
+        const roleLabel = ROLE_LABELS[entry.role]?.[locale] ?? entry.role;
+        const status = entry.isActive
+          ? (locale === 'en' ? 'Working' : 'В работе')
+          : entry.npcRole
+            ? (locale === 'en' ? 'No API key — office extra' : 'Без ключа — массовка офиса')
+            : (locale === 'en' ? 'Idle' : 'Простаивает');
+        return (
+          <div className="absolute bottom-16 left-3 z-20 w-64 rounded-lg border border-white/15 bg-[#0f1020]/95 p-3 text-[11px] text-slate-200 shadow-2xl">
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <p className="flex items-center gap-1.5 font-semibold">
+                <span className="inline-block h-2 w-2 rounded-full" style={{ backgroundColor: entry.color }} />
+                {entry.name}
+              </p>
+              <button type="button" onClick={() => setCardId(null)} className="rounded px-1 text-slate-400 hover:text-white" title={locale === 'en' ? 'Close' : 'Закрыть'}>✕</button>
+            </div>
+            <p className="text-slate-400">{roleLabel}</p>
+            <p className={entry.isActive ? 'mt-1 text-emerald-300' : 'mt-1 text-slate-400'}>{status}</p>
+            <button
+              type="button"
+              onClick={() => { setCardId(null); onOpenChat(); }}
+              className="mt-2 w-full rounded bg-[#1d4ed8] px-2 py-1.5 text-[10px] font-semibold text-white hover:bg-[#2563eb]"
+            >
+              💬 {locale === 'en' ? 'Open chat' : 'Открыть чат'}
+            </button>
+          </div>
+        );
+      })() : null}
     </div>
   );
 }
