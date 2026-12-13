@@ -9,6 +9,12 @@ export const projects = sqliteTable("projects", {
   name: text("name").notNull(),
   root: text("root").notNull().unique(),
   template: text("template").notNull().default(""),
+  // Настройки на проект: переопределяют глобальные из workspace_settings.
+  previewCommand: text("preview_command"),
+  previewPort: integer("preview_port"),
+  previewUrl: text("preview_url"),
+  githubRepo: text("github_repo"),
+  githubAutoPush: integer("github_auto_push"),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().defaultNow(),
   lastOpenedAt: integer("last_opened_at", { mode: "timestamp_ms" }).notNull().defaultNow(),
 });

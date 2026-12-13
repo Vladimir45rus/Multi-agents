@@ -6,6 +6,7 @@ import { db } from "@/db";
 import { workspaceSettings } from "@/db/schema";
 import { getWorkspaceRoot } from "@/lib/workspace-files";
 import { parseCommand } from "@/lib/terminal-command";
+import { getActiveProjectOverrides } from "@/lib/projects";
 import { recordSystemEvent } from "@/lib/system-events";
 
 const MAX_OUTPUT = 500_000;
@@ -99,9 +100,11 @@ export async function startPreview() {
   failureReported = false;
   try {
     const [settings] = await db.select().from(workspaceSettings).limit(1);
+    // Превью настраивается на проект: у Vite и Next разные команды и порты.
+    const overrides = await getActiveProjectOverrides().catch(() => null);
     const root = await getWorkspaceRoot();
-    const command = settings?.previewCommand || "npm run dev";
-    const port = settings?.previewPort || 4173;
+    const command = overrides?.previewCommand || settings?.previewCommand || "npm run dev";
+    const port = overrides?.previewPort || settings?.previewPort || 4173;
     const parts = commandParts(command);
     const allowedEnvironmentKeys = new Set([
       "PATH", "Path", "PATHEXT", "SystemRoot", "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE",

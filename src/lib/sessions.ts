@@ -3,6 +3,7 @@
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import { chatMessages, chatSessions, workspaceSettings } from "@/db/schema";
+import { autoSessionTitle, isDefaultSessionTitle } from "@/lib/project-input";
 
 /**
  * Сессии внутри проекта.
@@ -117,10 +118,9 @@ const DEFAULT_TITLES = new Set(["Основная", "Новая сессия"]);
 
 /** Первая реплика пользователя даёт сессии осмысленное имя. */
 export async function maybeAutoTitleSession(sessionId: number, text: string): Promise<void> {
-  const clean = text.replace(/\s+/g, " ").trim();
-  if (!clean) return;
   const [row] = await db.select().from(chatSessions).where(eq(chatSessions.id, sessionId)).limit(1);
-  if (!row || !DEFAULT_TITLES.has(row.title)) return;
-  const title = (clean.slice(0, 40) + (clean.length > 40 ? "…" : "")).trim();
+  if (!row || !isDefaultSessionTitle(row.title)) return;
+  const title = autoSessionTitle(text);
+  if (!title) return;
   await db.update(chatSessions).set({ title, updatedAt: new Date() }).where(eq(chatSessions.id, sessionId));
 }

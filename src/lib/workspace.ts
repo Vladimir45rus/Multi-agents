@@ -1,4 +1,4 @@
-import "server-only";
+﻿import "server-only";
 
 import { execFile } from "node:child_process";
 import { lookup as dnsLookup } from "node:dns/promises";
@@ -39,7 +39,7 @@ import { buildProjectContext, type ProjectContextInput } from "@/lib/project-con
 import { recordSystemEvent } from "@/lib/system-events";
 import { resolveWithinRoot } from "@/lib/workspace-paths";
 import { CHAT_TOOL_NAMES, executeToolCall, filterToolDefinitions, isReadOnlyTool, parseToolCall, toolResultMessage } from "@/lib/agent-tools";
-import { activeProjectId, ensureProjectsBootstrap } from "@/lib/projects";
+import { activeProjectId, ensureProjectsBootstrap, getActiveProjectOverrides, updateActiveProjectOverrides, type ProjectOverrides } from "@/lib/projects";
 import { ensureSessionBootstrap, maybeAutoTitleSession } from "@/lib/sessions";
 
 const execFileAsync = promisify(execFile);
@@ -647,11 +647,12 @@ export async function pushWorkspaceToGitHub(
 async function maybeAutoPushSingleFile(path: string, content: string, locale?: string) {
   const activeLocale = normalizeLocale(locale);
   const settings = await getWorkspaceSettingsRow();
+  const projectOverrides = await getActiveProjectOverrides().catch(() => null);
 
-  if (!settings.githubAutoPush) return;
+  if (!(projectOverrides?.githubAutoPush ?? settings.githubAutoPush)) return;
   const storedToken = compact(settings.githubToken);
   const token = storedToken ? await decryptSecret(storedToken) : "";
-  const repo = compact(settings.githubRepo);
+  const repo = compact(projectOverrides?.githubRepo ?? settings.githubRepo);
   if (!token || !repo) return;
 
   try {
@@ -781,6 +782,8 @@ export async function getWorkspaceSnapshot(options?: { includeFileContent?: bool
   await ensureWorkspaceBootstrap();
 
   const settingsRow = await getWorkspaceSettingsRow();
+  // Настройки активного проекта переопределяют глобальные (preview, GitHub).
+  const projectOverrides = await getActiveProjectOverrides();
   const agentRows = await db.select().from(agents).orderBy(asc(agents.id));
   const customProviderRows = await listCustomProviders();
   const fileRows = (await db.select().from(projectFiles).orderBy(asc(projectFiles.path)))
@@ -811,8 +814,8 @@ export async function getWorkspaceSnapshot(options?: { includeFileContent?: bool
       apiKeysConfigured: Object.fromEntries(Object.keys(settingsRow.apiKeys ?? {}).map((provider) => [provider, true])),
       githubToken: "",
       githubTokenConfigured: Boolean(compact(settingsRow.githubToken)),
-      githubRepo: settingsRow.githubRepo,
-      githubAutoPush: settingsRow.githubAutoPush,
+      githubRepo: projectOverrides?.githubRepo ?? settingsRow.githubRepo,
+      githubAutoPush: projectOverrides?.githubAutoPush ?? settingsRow.githubAutoPush,
       autoApprove: Boolean(settingsRow.autoApprove),
       teamMode: Boolean(settingsRow.teamMode),
       decisionMode: settingsRow.decisionMode === "vote" ? "vote" : "lead",
@@ -822,9 +825,9 @@ export async function getWorkspaceSnapshot(options?: { includeFileContent?: bool
       telegramTokenConfigured: Boolean(compact(settingsRow.telegramToken)),
       telegramChatId: settingsRow.telegramChatId ?? "",
       fallbackModels: Array.isArray(settingsRow.fallbackModels) ? settingsRow.fallbackModels : [],
-      previewCommand: settingsRow.previewCommand ?? "npm run dev",
-      previewPort: settingsRow.previewPort ?? 4173,
-      previewUrl: settingsRow.previewUrl ?? "",
+      previewCommand: projectOverrides?.previewCommand ?? settingsRow.previewCommand ?? "npm run dev",
+      previewPort: projectOverrides?.previewPort ?? settingsRow.previewPort ?? 4173,
+      previewUrl: projectOverrides?.previewUrl ?? settingsRow.previewUrl ?? "",
       projectTemplate: settingsRow.projectTemplate ?? "",
       projectTemplatePrompt: settingsRow.projectTemplatePrompt ?? "",
       vaultAvailable: hasElectronVault(),
@@ -918,6 +921,10 @@ export async function updateWorkspaceSettings(payload: {
 }) {
   await ensureWorkspaceBootstrap();
   const current = await getWorkspaceSettingsRow();
+  // Настройки превью и GitHub живут на проекте: если проект активен, глобальную
+  // строку не трогаем, иначе новый проект унаследует чужой порт/репозиторий.
+  const hasActiveProject = Boolean(await activeProjectId());
+  const scoped = <T,>(currentValue: T, nextValue: T): T => (hasActiveProject ? currentValue : nextValue);
   // H2 fix: the GitHub token is encrypted before it is persisted; values that
   // already carry an encryption marker (local or Electron vault) pass through.
   const githubTokenInput = payload.removeGithubToken ? "" : compact(payload.githubToken) || current.githubToken;
@@ -932,8 +939,8 @@ export async function updateWorkspaceSettings(payload: {
       projectRoot: payload.projectRoot === undefined ? current.projectRoot : compact(payload.projectRoot),
       apiKeys: mergeApiKeys(current.apiKeys ?? {}, payload.apiKeys, payload.removeApiKeys),
       githubToken,
-      githubRepo,
-      githubAutoPush: payload.githubAutoPush === undefined ? current.githubAutoPush : Boolean(payload.githubAutoPush),
+      githubRepo: scoped(current.githubRepo, githubRepo),
+      githubAutoPush: scoped(current.githubAutoPush, payload.githubAutoPush === undefined ? current.githubAutoPush : Boolean(payload.githubAutoPush)),
       autoApprove: payload.autoApprove === undefined ? current.autoApprove : Boolean(payload.autoApprove),
       teamMode: payload.teamMode === undefined ? current.teamMode : Boolean(payload.teamMode),
       decisionMode: payload.decisionMode === undefined ? current.decisionMode : (payload.decisionMode === "vote" ? "vote" : "lead"),
@@ -943,13 +950,24 @@ export async function updateWorkspaceSettings(payload: {
       telegramToken,
       telegramChatId: payload.telegramChatId === undefined ? current.telegramChatId : compact(payload.telegramChatId),
       fallbackModels,
-      previewCommand: payload.previewCommand === undefined ? current.previewCommand : compact(payload.previewCommand) || "npm run dev",
-      previewPort: payload.previewPort === undefined ? current.previewPort : Math.max(1, Math.min(65535, Math.round(payload.previewPort))),
-      previewUrl: payload.previewUrl === undefined ? current.previewUrl : compact(payload.previewUrl),
+      previewCommand: scoped(current.previewCommand, payload.previewCommand === undefined ? current.previewCommand : compact(payload.previewCommand) || "npm run dev"),
+      previewPort: scoped(current.previewPort, payload.previewPort === undefined ? current.previewPort : Math.max(1, Math.min(65535, Math.round(payload.previewPort)))),
+      previewUrl: scoped(current.previewUrl, payload.previewUrl === undefined ? current.previewUrl : compact(payload.previewUrl)),
       projectTemplate: payload.projectTemplate === undefined ? current.projectTemplate : compact(payload.projectTemplate),
       projectTemplatePrompt: payload.projectTemplatePrompt === undefined ? current.projectTemplatePrompt : compact(payload.projectTemplatePrompt),
       updatedAt: new Date(),
     });
+
+  // Дублируем настройки проекта в его запись: смена превью/GitHub применяется
+  // к активному проекту, а глобальные значения остаются умолчанием.
+  const projectPatch: ProjectOverrides = {};
+  if (payload.previewCommand !== undefined) projectPatch.previewCommand = compact(payload.previewCommand) || "npm run dev";
+  if (payload.previewPort !== undefined) projectPatch.previewPort = payload.previewPort;
+  if (payload.previewUrl !== undefined) projectPatch.previewUrl = compact(payload.previewUrl);
+  if (payload.githubRepo !== undefined) projectPatch.githubRepo = compact(payload.githubRepo);
+  if (payload.githubAutoPush !== undefined) projectPatch.githubAutoPush = Boolean(payload.githubAutoPush);
+  if (Object.keys(projectPatch).length > 0) await updateActiveProjectOverrides(projectPatch);
+
   await recordSystemEvent("success", "settings", "Workspace settings saved");
 }
 

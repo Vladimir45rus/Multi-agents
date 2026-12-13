@@ -103,6 +103,12 @@ export async function runMigrations() {
     // История терминала — в рамках проекта.
     "ALTER TABLE terminal_entries ADD COLUMN project_id INTEGER",
     "CREATE INDEX IF NOT EXISTS terminal_entries_project_idx ON terminal_entries(project_id, id)",
+    // Настройки на проект (переопределяют глобальные).
+    "ALTER TABLE projects ADD COLUMN preview_command TEXT",
+    "ALTER TABLE projects ADD COLUMN preview_port INTEGER",
+    "ALTER TABLE projects ADD COLUMN preview_url TEXT",
+    "ALTER TABLE projects ADD COLUMN github_repo TEXT",
+    "ALTER TABLE projects ADD COLUMN github_auto_push INTEGER",
   ]) {
     try { sqlite.exec(statement); } catch { /* уже есть */ }
   }

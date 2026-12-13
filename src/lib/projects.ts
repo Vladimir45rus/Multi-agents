@@ -5,6 +5,7 @@ import path from "node:path";
 import { desc, eq, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import { chatMessages, projects, workspaceSettings } from "@/db/schema";
+import { projectNameFromRoot, validateProjectName } from "@/lib/project-input";
 
 /**
  * Реестр проектов.
@@ -26,7 +27,7 @@ export type ProjectSummary = {
   lastOpenedAt: number;
 };
 
-const INVALID_NAME = /[\\/:*?"<>|\u0000-\u001f]/;
+
 
 function toSummary(row: typeof projects.$inferSelect): ProjectSummary {
   return {
@@ -62,9 +63,7 @@ export async function ensureProjectsBootstrap(): Promise<number | null> {
   }
 
   const root = settings.projectRoot.trim();
-  const name = root
-    ? path.basename(root) || settings.workspaceName
-    : settings.workspaceName || "Мой проект";
+  const name = projectNameFromRoot(root, settings.workspaceName);
   const [created] = await db
     .insert(projects)
     .values({ name, root, template: settings.projectTemplate ?? "", createdAt: new Date(), lastOpenedAt: new Date() })
@@ -115,7 +114,7 @@ export async function registerProject(root: string, name?: string): Promise<Proj
   const [created] = await db
     .insert(projects)
     .values({
-      name: (name?.trim() || path.basename(resolved) || "Проект").slice(0, 120),
+      name: name?.trim() || projectNameFromRoot(resolved, "Проект"),
       root: resolved,
       template: "",
       createdAt: new Date(),
@@ -147,12 +146,8 @@ export type CreateProjectInput = {
 /** Создаёт папку проекта (и каркас из пресета) прямо из приложения. */
 export async function createProject(input: CreateProjectInput): Promise<ProjectSummary> {
   const parentDir = input.parentDir.trim();
-  const name = input.name.trim();
+  const name = validateProjectName(input.name);
   if (!parentDir) throw new Error("Укажи родительскую папку");
-  if (!name) throw new Error("Укажи имя проекта");
-  if (name === "." || name === ".." || INVALID_NAME.test(name) || name.length > 80) {
-    throw new Error("Недопустимое имя проекта");
-  }
 
   const parentPath = path.resolve(parentDir);
   await mkdir(parentPath, { recursive: true });
@@ -211,4 +206,44 @@ export async function renameProject(id: number, name: string): Promise<void> {
   const clean = name.trim().slice(0, 120);
   if (!clean) throw new Error("Укажи имя проекта");
   await db.update(projects).set({ name: clean }).where(eq(projects.id, id));
+}
+
+/**
+ * Настройки активного проекта. Поля со значением null означают «наследуй
+ * глобальное значение из workspace_settings».
+ */
+export type ProjectOverrides = {
+  previewCommand?: string | null;
+  previewPort?: number | null;
+  previewUrl?: string | null;
+  githubRepo?: string | null;
+  githubAutoPush?: boolean | null;
+};
+
+export async function getActiveProjectOverrides(): Promise<ProjectOverrides | null> {
+  const id = await ensureProjectsBootstrap();
+  if (!id) return null;
+  const [row] = await db.select().from(projects).where(eq(projects.id, id)).limit(1);
+  if (!row) return null;
+  return {
+    previewCommand: row.previewCommand,
+    previewPort: row.previewPort,
+    previewUrl: row.previewUrl,
+    githubRepo: row.githubRepo,
+    githubAutoPush: row.githubAutoPush === null ? null : Boolean(row.githubAutoPush),
+  };
+}
+
+/** Обновляет только переданные поля: undefined = «не трогать». */
+export async function updateActiveProjectOverrides(patch: ProjectOverrides): Promise<void> {
+  const id = await ensureProjectsBootstrap();
+  if (!id) return;
+  const set: Partial<typeof projects.$inferInsert> = {};
+  if (patch.previewCommand !== undefined) set.previewCommand = patch.previewCommand === null ? null : patch.previewCommand.trim();
+  if (patch.previewPort !== undefined) set.previewPort = patch.previewPort === null ? null : Math.max(1, Math.min(65535, Math.round(patch.previewPort)));
+  if (patch.previewUrl !== undefined) set.previewUrl = patch.previewUrl === null ? null : patch.previewUrl.trim();
+  if (patch.githubRepo !== undefined) set.githubRepo = patch.githubRepo === null ? null : patch.githubRepo.trim();
+  if (patch.githubAutoPush !== undefined) set.githubAutoPush = patch.githubAutoPush === null ? null : patch.githubAutoPush ? 1 : 0;
+  if (Object.keys(set).length === 0) return;
+  await db.update(projects).set(set).where(eq(projects.id, id));
 }
