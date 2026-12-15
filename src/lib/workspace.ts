@@ -12,11 +12,12 @@ import {
   chatMessages,
   fileHistory,
   projectFiles,
+  projects,
   terminalEntries,
   systemEvents,
   workspaceSettings,
 } from "@/db/schema";
-import { and, asc, desc, eq, lt, ne } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, lt, ne } from "drizzle-orm";
 import { getProviderPreset, normalizeProviderModel } from "@/lib/providers";
 import {
   completeProviderResponse,
@@ -39,7 +40,26 @@ import { buildProjectContext, type ProjectContextInput } from "@/lib/project-con
 import { recordSystemEvent } from "@/lib/system-events";
 import { resolveWithinRoot } from "@/lib/workspace-paths";
 import { CHAT_TOOL_NAMES, executeToolCall, filterToolDefinitions, isReadOnlyTool, parseToolCall, toolResultMessage } from "@/lib/agent-tools";
-import { activeProjectId, ensureProjectsBootstrap, getActiveProjectOverrides, updateActiveProjectOverrides, type ProjectOverrides } from "@/lib/projects";
+import { activeProjectId, ensureProjectsBootstrap, getActiveProjectOverrides, syncProjectMainAgent, updateActiveProjectOverrides, type ProjectOverrides } from "@/lib/projects";
+
+/**
+ * Область видимости команды агентов. Режим «команда на проект» включён:
+ * видны только агенты активного проекта; выключен: видна глобальная команда
+ * (agents.project_id IS NULL).
+ */
+export async function agentTeamScope() {
+  const [settings] = await db.select({ perProjectAgents: workspaceSettings.perProjectAgents }).from(workspaceSettings).limit(1);
+  if (!settings?.perProjectAgents) return isNull(agents.projectId);
+  const projectId = await activeProjectId();
+  return projectId ? eq(agents.projectId, projectId) : isNull(agents.projectId);
+}
+
+/** project_id команды активного проекта (null — глобальная команда). */
+export async function agentTeamProjectId(): Promise<number | null> {
+  const [settings] = await db.select({ perProjectAgents: workspaceSettings.perProjectAgents }).from(workspaceSettings).limit(1);
+  if (!settings?.perProjectAgents) return null;
+  return (await activeProjectId()) ?? null;
+}
 import { ensureSessionBootstrap, maybeAutoTitleSession } from "@/lib/sessions";
 
 const execFileAsync = promisify(execFile);
@@ -112,6 +132,7 @@ type WorkspaceSnapshot = {
     githubAutoPush: boolean;
     autoApprove: boolean;
     teamMode: boolean;
+    perProjectAgents: boolean;
     decisionMode: string;
     mobileAuthToken: string;
     localtunnelEnabled: boolean;
@@ -784,7 +805,7 @@ export async function getWorkspaceSnapshot(options?: { includeFileContent?: bool
   const settingsRow = await getWorkspaceSettingsRow();
   // Настройки активного проекта переопределяют глобальные (preview, GitHub).
   const projectOverrides = await getActiveProjectOverrides();
-  const agentRows = await db.select().from(agents).orderBy(asc(agents.id));
+  const agentRows = await db.select().from(agents).where(await agentTeamScope()).orderBy(asc(agents.id));
   const customProviderRows = await listCustomProviders();
   const fileRows = (await db.select().from(projectFiles).orderBy(asc(projectFiles.path)))
     .filter((row) => row.language !== "directory" && !row.path.startsWith(".multi-agent-virtual-dirs/"));
@@ -810,6 +831,7 @@ export async function getWorkspaceSnapshot(options?: { includeFileContent?: bool
       workspaceName: settingsRow.workspaceName,
       projectRoot: settingsRow.projectRoot,
       mainCoderAgentId: settingsRow.mainCoderAgentId,
+      perProjectAgents: Boolean(settingsRow.perProjectAgents),
       apiKeys: Object.fromEntries(Object.keys(settingsRow.apiKeys ?? {}).map((provider) => [provider, ""])),
       apiKeysConfigured: Object.fromEntries(Object.keys(settingsRow.apiKeys ?? {}).map((provider) => [provider, true])),
       githubToken: "",
@@ -903,6 +925,7 @@ export async function updateWorkspaceSettings(payload: {
   githubAutoPush?: boolean;
   autoApprove?: boolean;
   teamMode?: boolean;
+  perProjectAgents?: boolean;
   decisionMode?: string;
   mobileAuthToken?: string;
   localtunnelEnabled?: boolean;
@@ -943,6 +966,7 @@ export async function updateWorkspaceSettings(payload: {
       githubAutoPush: scoped(current.githubAutoPush, payload.githubAutoPush === undefined ? current.githubAutoPush : Boolean(payload.githubAutoPush)),
       autoApprove: payload.autoApprove === undefined ? current.autoApprove : Boolean(payload.autoApprove),
       teamMode: payload.teamMode === undefined ? current.teamMode : Boolean(payload.teamMode),
+      perProjectAgents: payload.perProjectAgents === undefined ? current.perProjectAgents : Boolean(payload.perProjectAgents),
       decisionMode: payload.decisionMode === undefined ? current.decisionMode : (payload.decisionMode === "vote" ? "vote" : "lead"),
       mobileAuthToken: payload.mobileAuthToken === undefined ? current.mobileAuthToken : compact(payload.mobileAuthToken),
       localtunnelEnabled: payload.localtunnelEnabled === undefined ? current.localtunnelEnabled : Boolean(payload.localtunnelEnabled),
@@ -967,6 +991,10 @@ export async function updateWorkspaceSettings(payload: {
   if (payload.githubRepo !== undefined) projectPatch.githubRepo = compact(payload.githubRepo);
   if (payload.githubAutoPush !== undefined) projectPatch.githubAutoPush = Boolean(payload.githubAutoPush);
   if (Object.keys(projectPatch).length > 0) await updateActiveProjectOverrides(projectPatch);
+  if (payload.perProjectAgents !== undefined) {
+    const activeId = await activeProjectId();
+    if (activeId) await syncProjectMainAgent(activeId).catch(() => undefined);
+  }
 
   await recordSystemEvent("success", "settings", "Workspace settings saved");
 }
@@ -1064,6 +1092,7 @@ export async function createAgent(
   const [created] = await db
     .insert(agents)
     .values({
+      projectId: await agentTeamProjectId(),
       name,
       provider,
       baseUrl,
@@ -1088,6 +1117,63 @@ export async function createAgent(
       content: t(activeLocale, `Добавлен агент: ${created.name}.`, `Agent added: ${created.name}.`),
     });
   }
+}
+
+/**
+ * Мастер команды проекта: создаёт агентов активного проекта для выбранных ролей.
+ * Конфигурация (провайдер, модель, ключ) копируется у глобального агента той же
+ * роли; если такого нет — берутся значения по умолчанию провайдера DeepSeek.
+ */
+export async function bootstrapProjectTeam(roles: string[], locale?: string) {
+  const activeLocale = normalizeLocale(locale);
+  await ensureWorkspaceBootstrap();
+  const projectId = await agentTeamProjectId();
+  if (!projectId) throw new Error(t(activeLocale, "Режим «команда на проект» выключен", "Per-project team mode is off"));
+
+  const existing = await db.select({ id: agents.id }).from(agents).where(eq(agents.projectId, projectId));
+  if (existing.length > 0) return existing;
+
+  const globals = await db.select().from(agents).where(isNull(agents.projectId));
+  const selected = new Set(roles.map((role) => normalizeRole(role)));
+  selected.add("main");
+  const created: Array<{ id: number; role: string }> = [];
+
+  for (const role of selected) {
+    const source = globals.find((agent) => agent.role === role);
+    const template = ROLE_PROMPT_TEMPLATES[role] ?? ROLE_PROMPT_TEMPLATES.advisor;
+    const fallbackPreset = getProviderPreset(source?.provider ?? "deepseek");
+    const [row] = await db.insert(agents).values({
+      projectId,
+      name: source?.name ?? roleDisplayName(role, role),
+      provider: fallbackPreset.id,
+      baseUrl: source?.baseUrl ?? fallbackPreset.baseUrl,
+      model: normalizeProviderModel(fallbackPreset.id, source?.model ?? fallbackPreset.defaultModel),
+      role,
+      description: source?.description ?? template.description,
+      skill: source?.skill ?? template.skill,
+      systemPrompt: source?.systemPrompt ?? template.systemPrompt,
+      color: source?.color ?? ROLE_COLORS[role as keyof typeof ROLE_COLORS] ?? "#4fc1ff",
+      reasoningEffort: source?.reasoningEffort ?? "auto",
+      apiKey: source?.apiKey ?? "",
+      isActive: true,
+    }).returning({ id: agents.id });
+    created.push({ id: row.id, role });
+  }
+
+  const mainRow = created.find((row) => row.role === "main") ?? created[0];
+  await assignMainCoder(mainRow.id, activeLocale);
+  await pushMessage({
+    chatChannel: "group",
+    senderType: "system",
+    agentName: "System",
+    toChat: true,
+    content: t(
+      activeLocale,
+      `Команда проекта собрана: ${created.length} агент(ов). Роли можно менять в панели агентов.`,
+      `Project team assembled: ${created.length} agent(s). Roles can be changed in the agents panel.`,
+    ),
+  }).catch(() => undefined);
+  return created;
 }
 
 export async function updateAgentProfile(
@@ -1184,15 +1270,17 @@ export async function assignMainCoder(agentId: number, locale?: string) {
   if (candidate.length === 0) throw new Error(t(activeLocale, "Агент не найден", "Agent not found"));
 
   // Remember the outgoing Lead(s) so their persona texts can be re-skinned.
-  const previousMainRows = await db.select().from(agents).where(eq(agents.role, "main"));
+  const previousMainRows = await db.select().from(agents).where(and(eq(agents.role, "main"), await agentTeamScope()));
 
   // Fix: demote/promote/settings run inside a single serialized SQLite
   // transaction so a crash between the steps can never leave the workspace
   // without a Lead.
   await withSqliteTransaction(async () => {
-    await db.update(agents).set({ role: "advisor" }).where(eq(agents.role, "main"));
+    await db.update(agents).set({ role: "advisor" }).where(and(eq(agents.role, "main"), await agentTeamScope()));
     await db.update(agents).set({ role: "main" }).where(eq(agents.id, agentId));
     await db.update(workspaceSettings).set({ mainCoderAgentId: agentId, updatedAt: new Date() });
+    const teamProjectId = await agentTeamProjectId();
+    if (teamProjectId) await db.update(projects).set({ mainCoderAgentId: agentId }).where(eq(projects.id, teamProjectId));
   });
 
   // Skin sync: the new Lead adopts the Lead Coder persona — description,
@@ -1276,8 +1364,8 @@ export async function saveFileContent(fileId: number, content: string, actorAgen
 
   await maybeAutoPushSingleFile(file.path, content, activeLocale);
 
-  const helpers = await db.select().from(agents).where(and(ne(agents.role, "main"), eq(agents.isActive, true)));
-  const allAgentRows = await db.select({ name: agents.name, role: agents.role, color: agents.color }).from(agents).where(eq(agents.isActive, true));
+  const helpers = await db.select().from(agents).where(and(ne(agents.role, "main"), eq(agents.isActive, true), await agentTeamScope()));
+  const allAgentRows = await db.select({ name: agents.name, role: agents.role, color: agents.color }).from(agents).where(and(eq(agents.isActive, true), await agentTeamScope()));
   const allAgentNamesReview = allAgentRows.map((a) => ({ name: a.name, role: a.role, color: a.color ?? "" }));
   for (const helper of helpers) {
     try {
@@ -1825,7 +1913,7 @@ async function* streamAgentReply(
   // already in their prompt — no tool rounds, no long silences, no waiting.
   const wantsAnalysis = /проанализ|провер(ь|и)|посмотри|прочитай|изучи|оцени|ревью|review|analyze|check code|читай/i.test(userText);
   const tools = wantsAnalysis ? filterToolDefinitions(agent.role, CHAT_TOOL_NAMES) : [];
-  const mainAgentId = (await db.select({ id: agents.id }).from(agents).where(eq(agents.role, "main")).limit(1))[0]?.id ?? agent.id;
+  const mainAgentId = (await db.select({ id: agents.id }).from(agents).where(and(eq(agents.role, "main"), await agentTeamScope())).limit(1))[0]?.id ?? agent.id;
 
   // Log routing fix: auto-cycle rounds (review/fix reflections) stream
   // silently — no chat cards, no toasts. The user sees only direct answers.
@@ -2163,7 +2251,7 @@ async function runAutoCycleBackground(options: {
   try {
     await recordSystemEvent("info", "auto-cycle", t(options.locale, "Автоцикл запущен в фоне; размышления и итог — в логах.", "Auto-cycle started in the background; reflections and the summary go to the logs."));
 
-    const activeAgents = await db.select().from(agents).where(eq(agents.isActive, true));
+    const activeAgents = await db.select().from(agents).where(and(eq(agents.isActive, true), await agentTeamScope()));
     const reviewAgents = activeAgents.filter((a) => a.role !== "main");
     const requiredVotes = Math.max(1, Math.min(reviewAgents.length, 4));
 
@@ -2276,11 +2364,11 @@ async function* runAgentRound(
   attachments: ChatAttachment[],
   options: { signal?: AbortSignal; projectContext?: ProjectContextInput; reviewOnly?: boolean; fixMode?: boolean; logOnly?: boolean; beforeMessageId?: number; discussionOnly?: boolean },
 ): AsyncGenerator<ChatStreamEvent> {
-  const [mainAgent] = await db.select().from(agents).where(eq(agents.role, "main")).limit(1);
+  const [mainAgent] = await db.select().from(agents).where(and(eq(agents.role, "main"), await agentTeamScope())).limit(1);
   if (!mainAgent) throw new Error(t(activeLocale, "Главный агент не назначен.", "No Lead agent is assigned."));
 
   const findingsCount = (await db.select().from(analysisFindings)).length;
-  const activeAgents = await db.select().from(agents).where(eq(agents.isActive, true));
+  const activeAgents = await db.select().from(agents).where(and(eq(agents.isActive, true), await agentTeamScope()));
 
   // Addressing fix: a message must be answered ONLY by its addressee.
   // Strict patterns only — an @mention, an address at the start of the

@@ -16,7 +16,7 @@ import { getProviderPreset } from "@/lib/providers";
 import { parsePatchInstruction, looksLikeTruncatedJson } from "@/lib/patch-parser";
 import { extractFilePaths, isPathInScope, mergeTeamPatches, pickOwner, SCOPE_RULES } from "@/lib/team-scopes";
 import { blockerLines, decisionAddressesBlockers, tallyVotes, type VoteInput } from "@/lib/decision";
-import { ensureWorkspaceBootstrap, getAgentProviderKey, getWorkspaceSettingsRow, pushMessage } from "@/lib/workspace";
+import { agentTeamScope, ensureWorkspaceBootstrap, getAgentProviderKey, getWorkspaceSettingsRow, pushMessage } from "@/lib/workspace";
 import { resolveFallbackModels } from "@/lib/provider-models";
 import { resolveCustomAgentRequest } from "@/lib/custom-providers";
 import { buildProjectContext, type ProjectContextInput } from "@/lib/project-context";
@@ -974,7 +974,7 @@ export async function* runOrchestrator(options: {
     await ensureWorkspaceBootstrap();
     assertNotAborted(signal, locale);
 
-    const [mainAgent] = await db.select().from(agents).where(eq(agents.role, "main")).limit(1);
+    const [mainAgent] = await db.select().from(agents).where(and(eq(agents.role, "main"), await agentTeamScope())).limit(1);
     if (!mainAgent) throw new Error(t(locale, "Главный агент не назначен.", "No Lead agent is assigned."));
 
     // Persist active task state for crash recovery.
@@ -984,7 +984,7 @@ export async function* runOrchestrator(options: {
     const advisorRows = await db
       .select()
       .from(agents)
-      .where(and(eq(agents.isActive, true), ne(agents.role, "main")))
+      .where(and(eq(agents.isActive, true), ne(agents.role, "main"), await agentTeamScope()))
       .orderBy(asc(agents.id));
 
     // Team mode: advisors produce patches for their own zones in the first

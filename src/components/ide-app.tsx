@@ -139,6 +139,7 @@ type WorkspaceData = {
     githubAutoPush: boolean;
     autoApprove: boolean;
     teamMode: boolean;
+    perProjectAgents: boolean;
     decisionMode: string;
     mobileAuthToken: string;
     localtunnelEnabled: boolean;
@@ -667,6 +668,11 @@ export function IdeApp() {
   const [githubAutoPushDraft, setGithubAutoPushDraft] = useState(false);
   const [autoApproveDraft, setAutoApproveDraft] = useState(false);
   const [teamModeDraft, setTeamModeDraft] = useState(false);
+  const [perProjectAgentsDraft, setPerProjectAgentsDraft] = useState(false);
+  // Мастер назначения ролей при первом входе в проект (режим «команда на проект»).
+  const [teamWizardOpen, setTeamWizardOpen] = useState(false);
+  const [teamWizardRoles, setTeamWizardRoles] = useState<string[]>(["main", "architect", "reviewer"]);
+  const [teamWizardBusy, setTeamWizardBusy] = useState(false);
   const [decisionModeDraft, setDecisionModeDraft] = useState("lead");
   const [mobileTokenDraft, setMobileTokenDraft] = useState("");
   const [localtunnelEnabledDraft, setLocaltunnelEnabledDraft] = useState(false);
@@ -995,6 +1001,7 @@ export function IdeApp() {
       || githubAutoPushDraft !== saved.githubAutoPush
       || autoApproveDraft !== saved.autoApprove
       || teamModeDraft !== saved.teamMode
+      || perProjectAgentsDraft !== saved.perProjectAgents
       || decisionModeDraft !== saved.decisionMode
       || mobileTokenDraft !== (saved.mobileAuthToken ?? "")
       || localtunnelEnabledDraft !== Boolean(saved.localtunnelEnabled)
@@ -1005,7 +1012,7 @@ export function IdeApp() {
       || telegramChatIdDraft !== saved.telegramChatId
       || fallbackModelsDraft !== saved.fallbackModels.join("\n")
       || Object.values(apiKeysToRemove).some(Boolean);
-  }, [apiKeysDraft, apiKeysToRemove, data?.settings, githubAutoPushDraft, githubRepoDraft, githubTokenDraft, removeGithubToken, autoApproveDraft, teamModeDraft, decisionModeDraft, mobileTokenDraft, localtunnelEnabledDraft, previewCommandDraft, previewPortDraft, telegramTokenDraft, removeTelegramToken, telegramChatIdDraft, fallbackModelsDraft]);
+  }, [apiKeysDraft, apiKeysToRemove, data?.settings, githubAutoPushDraft, githubRepoDraft, githubTokenDraft, removeGithubToken, autoApproveDraft, teamModeDraft, perProjectAgentsDraft, decisionModeDraft, mobileTokenDraft, localtunnelEnabledDraft, previewCommandDraft, previewPortDraft, telegramTokenDraft, removeTelegramToken, telegramChatIdDraft, fallbackModelsDraft]);
 
   const newAgentDirty = useMemo(() => Boolean(
     newAgent.name.trim()
@@ -1385,6 +1392,7 @@ export function IdeApp() {
         githubAutoPush: githubAutoPushDraft,
         autoApprove: autoApproveDraft,
         teamMode: teamModeDraft,
+        perProjectAgents: perProjectAgentsDraft,
         decisionMode: decisionModeDraft,
         localtunnelEnabled: localtunnelEnabledDraft,
         fallbackModels: fallbackModelsDraft.split(/\r?\n|,/).map((value) => value.trim()).filter(Boolean),
@@ -1555,6 +1563,7 @@ export function IdeApp() {
     setWorkspaceTreeRoot(treePayload?.root ?? "");
     setSelectedDirectory((previous) => previous && nextTreeEntries.some((entry) => entry.kind === "directory" && entry.path === previous) ? previous : "");
     setData(payload);
+    if (payload.settings?.perProjectAgents && payload.agents.length === 0) setTeamWizardOpen(true);
     setWorkspaceRootDraft(payload.settings?.projectRoot ?? "");
     setApiKeysDraft(payload.settings?.apiKeys ?? {});
     setApiKeysToRemove({});
@@ -1564,6 +1573,7 @@ export function IdeApp() {
     setGithubAutoPushDraft(Boolean(payload.settings.githubAutoPush));
     setAutoApproveDraft(Boolean(payload.settings.autoApprove));
     setTeamModeDraft(Boolean(payload.settings?.teamMode));
+    setPerProjectAgentsDraft(Boolean(payload.settings?.perProjectAgents));
     setDecisionModeDraft(payload.settings?.decisionMode === "vote" ? "vote" : "lead");
     setMobileTokenDraft(payload.settings.mobileAuthToken ?? "");
     // Audit M2: the access token is no longer written into a JS-readable
@@ -1933,6 +1943,31 @@ export function IdeApp() {
     setLocale(next);
     localStorage.setItem("ui-locale", next);
     setStatus(dict[next].synced);
+  }
+
+  /** Мастер ролей: создаёт команду активного проекта из выбранных ролей. */
+  async function bootstrapTeam() {
+    if (!teamWizardRoles.includes("main")) {
+      setStatus(locale === "ru" ? "Нужен Главный агент" : "The Lead agent is required");
+      return;
+    }
+    setTeamWizardBusy(true);
+    try {
+      const response = await fetch("/api/agents/bootstrap", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ roles: teamWizardRoles }),
+      });
+      const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+      if (!response.ok) throw new Error(payload?.error ?? "Не удалось создать команду");
+      setTeamWizardOpen(false);
+      await loadWorkspace(null, locale, { clearSelection: true });
+      setStatus(locale === "ru" ? "Команда проекта создана" : "Project team created");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Не удалось создать команду");
+    } finally {
+      setTeamWizardBusy(false);
+    }
   }
 
   /** Открывает внешнюю ссылку: в Electron — в системном браузере. */
@@ -2342,6 +2377,7 @@ export function IdeApp() {
           githubAutoPush: githubAutoPushDraft,
           autoApprove: autoApproveDraft,
           teamMode: teamModeDraft,
+          perProjectAgents: perProjectAgentsDraft,
           decisionMode: decisionModeDraft,
           mobileAuthToken: mobileTokenDraft,
           localtunnelEnabled: localtunnelEnabledDraft,
@@ -3764,6 +3800,63 @@ ${lines.length > 0 ? lines.join("\n") : "_Системных событий не
           </div>
         ) : null}
 
+        {teamWizardOpen ? (
+          <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true">
+            <div className="w-full max-w-md rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] p-4 shadow-2xl">
+              <p className="mb-1 text-sm font-semibold">{locale === "ru" ? "Команда для этого проекта" : "Team for this project"}</p>
+              <p className="mb-3 text-[11px] text-[var(--text-muted)]">
+                {locale === "ru"
+                  ? "У проекта ещё нет своей команды. Отметь роли — агенты создадутся из твоих настроенных (провайдер, модель, ключ), потом их можно менять."
+                  : "This project has no team yet. Pick the roles — agents will be copied from your configured ones (provider, model, key)."}
+              </p>
+              <div className="mb-3 space-y-1">
+                {[
+                  { id: "main", ru: "Главный агент (обязательно)", en: "Lead agent (required)" },
+                  { id: "architect", ru: "Архитектор", en: "Architect" },
+                  { id: "reviewer", ru: "Ревьюер", en: "Reviewer" },
+                  { id: "tester", ru: "Тестировщик", en: "Tester" },
+                  { id: "uiux", ru: "Дизайнер UI/UX", en: "UI/UX designer" },
+                  { id: "advisor", ru: "Советник", en: "Advisor" },
+                  { id: "security", ru: "Секьюрити", en: "Security" },
+                  { id: "skeptic", ru: "Фома неверующий", en: "Skeptic" },
+                  { id: "observer", ru: "Наблюдатель", en: "Observer" },
+                ].map((role) => (
+                  <label key={role.id} className="flex cursor-pointer items-center gap-2 rounded px-1 py-0.5 text-xs hover:bg-[var(--bg-hover)]">
+                    <input
+                      type="checkbox"
+                      checked={teamWizardRoles.includes(role.id)}
+                      disabled={role.id === "main"}
+                      onChange={(event) => {
+                        setTeamWizardRoles((previous) => event.target.checked
+                          ? [...previous, role.id]
+                          : previous.filter((item) => item !== role.id));
+                      }}
+                    />
+                    <span>{locale === "ru" ? role.ru : role.en}</span>
+                  </label>
+                ))}
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTeamWizardOpen(false)}
+                  className="text-[10px] text-[var(--text-secondary)] underline"
+                >
+                  {locale === "ru" ? "Позже (работать будет не с кем)" : "Later (no agents will work)"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void bootstrapTeam()}
+                  disabled={teamWizardBusy}
+                  className="rounded bg-[#1d4ed8] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
+                >
+                  {teamWizardBusy ? (locale === "ru" ? "Создаю…" : "Creating…") : (locale === "ru" ? "Создать команду" : "Create team")}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
         <span className={"hidden rounded-full border px-2.5 py-1 text-[10px] lg:inline-flex " + (busy ? "border-amber-500/40 bg-amber-500/10 text-amber-300" : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300")}>
           {busy ? (locale === "ru" ? "🟡 Выполняется" : "🟡 Running") : (locale === "ru" ? "🟢 Синхронизировано" : "🟢 Synced")}
         </span>
@@ -4869,6 +4962,20 @@ ${lines.length > 0 ? lines.join("\n") : "_Системных событий не
                   aria-pressed={teamModeDraft}
                 >
                   <span className={"absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all " + (teamModeDraft ? "left-[22px]" : "left-0.5")} />
+                </button>
+              </div>
+              <div key="per-project-agents" className="flex items-start justify-between gap-3 border-b border-[var(--border-default)] py-2 last:border-0">
+                <div>
+                  <p className="text-[12px] text-[var(--text-primary)]">{locale === "ru" ? "Команда агентов на проект" : "Per-project agent team"}</p>
+                  <p className="text-[10px] text-[var(--text-muted)]">{locale === "ru" ? "У каждого проекта своя команда ролей и моделей. Новый проект спросит, кого назначить. Выкл — одна общая команда на все проекты." : "Each project has its own team of roles and models. A new project asks whom to assign. Off — one shared team for all projects."}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPerProjectAgentsDraft(!perProjectAgentsDraft)}
+                  className={"relative h-6 w-11 shrink-0 rounded-full transition " + (perProjectAgentsDraft ? "bg-[#2563eb]" : "bg-[#334155]")}
+                  aria-pressed={perProjectAgentsDraft}
+                >
+                  <span className={"absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all " + (perProjectAgentsDraft ? "left-[22px]" : "left-0.5")} />
                 </button>
               </div>
             </div>

@@ -15,6 +15,8 @@ export const projects = sqliteTable("projects", {
   previewUrl: text("preview_url"),
   githubRepo: text("github_repo"),
   githubAutoPush: integer("github_auto_push"),
+  // Главный агент команды этого проекта (когда включены команды на проект).
+  mainCoderAgentId: integer("main_coder_agent_id"),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().defaultNow(),
   lastOpenedAt: integer("last_opened_at", { mode: "timestamp_ms" }).notNull().defaultNow(),
 });
@@ -42,6 +44,8 @@ export const workspaceSettings = sqliteTable("workspace_settings", {
   autoApprove: integer("auto_approve", { mode: "boolean" }).notNull().default(false),
   // Team mode: advisors write inside their own scope, the Lead assembles.
   teamMode: integer("team_mode", { mode: "boolean" }).notNull().default(false),
+  // Команда агентов на каждый проект (вкл/выкл). Выкл — одна общая команда.
+  perProjectAgents: integer("per_project_agents", { mode: "boolean" }).notNull().default(false),
   // "lead" — the Lead decides alone; "vote" — team verdicts can block him.
   decisionMode: text("decision_mode").notNull().default("lead"),
   mobileAuthToken: text("mobile_auth_token").notNull().default(""),
@@ -61,6 +65,8 @@ export const workspaceSettings = sqliteTable("workspace_settings", {
 
 export const agents = sqliteTable("agents", {
   id: integer("id").primaryKey({ autoIncrement: true }),
+  // Проект команды. NULL — глобальная команда (режим «команда общая»).
+  projectId: integer("project_id"),
   name: text("name").notNull(),
   provider: text("provider").notNull(),
   baseUrl: text("base_url").notNull().default(""),

@@ -109,6 +109,11 @@ export async function runMigrations() {
     "ALTER TABLE projects ADD COLUMN preview_url TEXT",
     "ALTER TABLE projects ADD COLUMN github_repo TEXT",
     "ALTER TABLE projects ADD COLUMN github_auto_push INTEGER",
+    // Команда агентов на проект.
+    "ALTER TABLE projects ADD COLUMN main_coder_agent_id INTEGER",
+    "ALTER TABLE agents ADD COLUMN project_id INTEGER",
+    "CREATE INDEX IF NOT EXISTS agents_project_idx ON agents(project_id, id)",
+    "ALTER TABLE workspace_settings ADD COLUMN per_project_agents INTEGER NOT NULL DEFAULT 0",
   ]) {
     try { sqlite.exec(statement); } catch { /* уже есть */ }
   }

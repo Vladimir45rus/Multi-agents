@@ -4,7 +4,7 @@ import { mkdir, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { desc, eq, isNull } from "drizzle-orm";
 import { db } from "@/db";
-import { chatMessages, projects, workspaceSettings } from "@/db/schema";
+import { chatMessages, projects, workspaceSettings, agents } from "@/db/schema";
 import { projectNameFromRoot, validateProjectName } from "@/lib/project-input";
 
 /**
@@ -42,6 +42,29 @@ function toSummary(row: typeof projects.$inferSelect): ProjectSummary {
 async function readSettings() {
   const [row] = await db.select().from(workspaceSettings).limit(1);
   return row ?? null;
+}
+
+/** Синхронизирует «главного агента» с активным проектом (режим команды на проект). */
+export async function syncProjectMainAgent(projectId: number): Promise<void> {
+  const settings = await readSettings();
+  if (!settings?.perProjectAgents) return;
+  const team = await db
+    .select({ id: agents.id, role: agents.role, isActive: agents.isActive })
+    .from(agents)
+    .where(eq(agents.projectId, projectId));
+  const [project] = await db.select().from(projects).where(eq(projects.id, projectId)).limit(1);
+  const main =
+    team.find((agent) => agent.id === project?.mainCoderAgentId)?.id ??
+    team.find((agent) => agent.role === "main")?.id ??
+    team.find((agent) => agent.isActive)?.id ??
+    null;
+  if (!main) return;
+  if (settings.mainCoderAgentId !== main) {
+    await db.update(workspaceSettings).set({ mainCoderAgentId: main, updatedAt: new Date() });
+  }
+  if (project && project.mainCoderAgentId !== main) {
+    await db.update(projects).set({ mainCoderAgentId: main }).where(eq(projects.id, projectId));
+  }
 }
 
 export async function listProjects(): Promise<ProjectSummary[]> {
@@ -96,6 +119,7 @@ export async function openProjectById(id: number): Promise<ProjectSummary> {
   await connectWorkspaceDirectory(row.root);
   await db.update(projects).set({ lastOpenedAt: new Date() }).where(eq(projects.id, id));
   await db.update(workspaceSettings).set({ activeProjectId: id, updatedAt: new Date() });
+  await syncProjectMainAgent(id).catch(() => undefined);
   return toSummary({ ...row, lastOpenedAt: new Date() });
 }
 
@@ -109,6 +133,7 @@ export async function registerProject(root: string, name?: string): Promise<Proj
   if (existing) {
     await db.update(projects).set({ lastOpenedAt: new Date() }).where(eq(projects.id, existing.id));
     await db.update(workspaceSettings).set({ activeProjectId: existing.id, updatedAt: new Date() });
+    await syncProjectMainAgent(existing.id).catch(() => undefined);
     return toSummary({ ...existing, lastOpenedAt: new Date() });
   }
   const [created] = await db
@@ -122,6 +147,7 @@ export async function registerProject(root: string, name?: string): Promise<Proj
     })
     .returning({ id: projects.id });
   await db.update(workspaceSettings).set({ activeProjectId: created.id, updatedAt: new Date() });
+  await syncProjectMainAgent(created.id).catch(() => undefined);
   const [row] = await db.select().from(projects).where(eq(projects.id, created.id)).limit(1);
   return toSummary(row);
 }
@@ -195,6 +221,8 @@ export async function createProject(input: CreateProjectInput): Promise<ProjectS
 export async function removeProject(id: number): Promise<void> {
   const settings = await readSettings();
   await db.delete(projects).where(eq(projects.id, id));
+  // Команда проекта удаляется вместе с проектом (агенты без проекта не нужны).
+  await db.delete(agents).where(eq(agents.projectId, id));
   await db.update(chatMessages).set({ projectId: null }).where(eq(chatMessages.projectId, id));
   if (settings?.activeProjectId === id) {
     const [next] = await db.select().from(projects).orderBy(desc(projects.lastOpenedAt)).limit(1);
