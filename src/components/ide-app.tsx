@@ -4623,6 +4623,15 @@ ${lines.length > 0 ? lines.join("\n") : "_Системных событий не
             <a href="https://openrouter.ai/keys" target="_blank" rel="noreferrer" className="mb-2 inline-block text-xs text-[var(--text-accent)] underline">
               {t.freeOpenRouter}
             </a>
+            <p className="mb-2 text-[10px] text-[var(--text-secondary)]">
+              {locale === "ru" ? "Ключи сохранены: " : "Keys saved: "}
+              <b className="text-emerald-300">
+                {PROVIDER_PRESETS.filter((preset) => !["mock", "ollama", "lmstudio", "vllm", "custom"].includes(preset.id) && data?.settings.apiKeysConfigured?.[preset.id]).length}
+              </b>{" "}
+              / {PROVIDER_PRESETS.filter((preset) => !["mock", "ollama", "lmstudio", "vllm", "custom"].includes(preset.id)).length}
+              {" · "}
+              {locale === "ru" ? "провайдеров без ключа агенты не смогут ответить." : "agents on providers without a key cannot answer."}
+            </p>
             <div className="space-y-3">
               {PROVIDER_PRESETS.filter((p) => p.id !== "mock")?.map((provider) => (
                 <div key={provider.id} className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-2">
@@ -4661,19 +4670,20 @@ ${lines.length > 0 ? lines.join("\n") : "_Системных событий не
                     )}
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
-                    {provider.id === "ollama" ? (
-                      <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[9px] text-emerald-300">{locale === "ru" ? "без ключа" : "no key"}</span>
-                    ) : providerHealth[provider.id] === "ok" ? (
+                    {["ollama", "lmstudio", "vllm"].includes(provider.id) ? (
+                      <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[9px] text-emerald-300">{locale === "ru" ? "локально, без ключа" : "local, no key"}</span>
+                    ) : (data?.settings.apiKeysConfigured?.[provider.id] || ((apiKeysDraft[provider.id] ?? "").trim() && !apiKeysToRemove[provider.id])) ? (
+                      <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[9px] text-emerald-300">🔑 {locale === "ru" ? "ключ есть" : "key present"}</span>
+                    ) : (
+                      <span className="rounded-full border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-[9px] text-rose-300">🔑 {locale === "ru" ? "нет ключа" : "no key"}</span>
+                    )}
+                    {providerHealth[provider.id] === "ok" ? (
                       <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[9px] text-emerald-300">{locale === "ru" ? "работает" : "online"}</span>
                     ) : providerHealth[provider.id] === "fail" ? (
                       <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[9px] text-amber-300">{locale === "ru" ? "нет связи" : "unreachable"}</span>
                     ) : providerHealth[provider.id] === "checking" ? (
                       <span className="rounded-full border border-[var(--border-default)] px-2 py-0.5 text-[9px] text-[var(--text-muted)]">{locale === "ru" ? "проверяю…" : "checking…"}</span>
-                    ) : data?.settings.apiKeysConfigured?.[provider.id] ? (
-                      <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[9px] text-emerald-300">{locale === "ru" ? "ключ сохранён" : "key saved"}</span>
-                    ) : (
-                      <span className="rounded-full border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-[9px] text-rose-300">{locale === "ru" ? "не настроен" : "not set"}</span>
-                    )}
+                    ) : null}
                     {provider.id === "deepseek" && (apiKeysDraft[provider.id] ?? "").trim() && !(apiKeysDraft[provider.id] ?? "").trim().startsWith("sk-") ? (
                       <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[9px] text-amber-300">{locale === "ru" ? "ключ DeepSeek начинается с sk-" : "DeepSeek keys start with sk-"}</span>
                     ) : null}
@@ -5152,7 +5162,7 @@ ${lines.length > 0 ? lines.join("\n") : "_Системных событий не
                       className="mb-1 w-full rounded border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1 text-xs"
                     >
                       {PROVIDER_PRESETS?.map((preset) => (
-                        <option key={preset.id} value={preset.id}>{preset.label}</option>
+                        <option key={preset.id} value={preset.id}>{preset.label}{!["mock", "ollama", "lmstudio", "vllm"].includes(preset.id) && !data?.settings.apiKeysConfigured?.[preset.id] ? (locale === "ru" ? " — нет ключа" : " — no key") : ""}</option>
                       ))}
                       {(data?.customProviders ?? []).length > 0 && (
                         <optgroup label={locale === "ru" ? "Кастомные" : "Custom"}>
@@ -5339,7 +5349,7 @@ ${lines.length > 0 ? lines.join("\n") : "_Системных событий не
                           className="mt-1 w-full rounded border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1 text-xs"
                         >
                           {PROVIDER_PRESETS?.map((preset) => (
-                            <option key={preset.id} value={preset.id}>{preset.label}</option>
+                            <option key={preset.id} value={preset.id}>{preset.label}{!["mock", "ollama", "lmstudio", "vllm"].includes(preset.id) && !data?.settings.apiKeysConfigured?.[preset.id] ? (locale === "ru" ? " — нет ключа" : " — no key") : ""}</option>
                           ))}
                           {(data?.customProviders ?? []).length > 0 && (
                             <optgroup label={locale === "ru" ? "Кастомные" : "Custom"}>

@@ -1,6 +1,6 @@
 {
   "name": "multi-agent-code-studio",
-  "version": "1.6.8",
+  "version": "1.6.9",
   "license": "MIT",
   "private": true,
   "main": "electron/main.cjs",
