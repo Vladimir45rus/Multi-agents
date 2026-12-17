@@ -423,7 +423,11 @@ function createToolCallAccumulator(): ToolCallAccumulator {
   return { calls: new Map(), order: [] };
 }
 
-function extractText(provider: string, raw: string, tools?: ToolCallAccumulator) {
+function extractText(
+  provider: string,
+  raw: string,
+  tools?: ToolCallAccumulator,
+): { done: boolean; text: string; usage?: { prompt: number; completion: number } } {
   if (raw === "[DONE]") return { done: true, text: "" };
 
   let payload: unknown;
@@ -436,15 +440,35 @@ function extractText(provider: string, raw: string, tools?: ToolCallAccumulator)
   if (!payload || typeof payload !== "object") return { done: false, text: "" };
   const value = payload as Record<string, unknown>;
 
-  // OpenAI-compatible providers send usage on the last chunk.
+  // OpenAI-compatible providers send usage on the last chunk. Some send it in
+  // the same chunk as the final text, so keep parsing instead of returning.
+  let usage: { prompt: number; completion: number } | undefined;
   if (value.usage && typeof value.usage === "object") {
-    const usage = value.usage as Record<string, unknown>;
-    const prompt = Number(usage.prompt_tokens ?? usage.input_tokens ?? 0);
-    const completion = Number(usage.completion_tokens ?? usage.output_tokens ?? 0);
+    const rawUsage = value.usage as Record<string, unknown>;
+    const prompt = Number(rawUsage.prompt_tokens ?? rawUsage.input_tokens ?? 0);
+    const completion = Number(rawUsage.completion_tokens ?? rawUsage.output_tokens ?? 0);
     if (Number.isFinite(prompt) || Number.isFinite(completion)) {
-      return { done: false, text: "", usage: { prompt: prompt || 0, completion: completion || 0 } };
+      usage = { prompt: prompt || 0, completion: completion || 0 };
     }
   }
+  const withUsage = <T extends { done: boolean; text: string }>(result: T) => (usage ? { ...result, usage } : result);
+  const textOf = (input: unknown): string => {
+    if (typeof input === "string") return input;
+    if (Array.isArray(input)) {
+      return input
+        .map((part) => {
+          if (typeof part === "string") return part;
+          if (part && typeof part === "object") {
+            const item = part as Record<string, unknown>;
+            if (item.thought === true) return "";
+            return typeof item.text === "string" ? item.text : "";
+          }
+          return "";
+        })
+        .join("");
+    }
+    return "";
+  };
 
   if (typeof value.error === "object" && value.error) {
     const errorMessage = (value.error as Record<string, unknown>).message;
@@ -454,10 +478,10 @@ function extractText(provider: string, raw: string, tools?: ToolCallAccumulator)
     });
   }
 
-  if (value.type === "message_stop") return { done: true, text: "" };
+  if (value.type === "message_stop") return withUsage({ done: true, text: "" });
   if (value.type === "content_block_delta") {
     const delta = value.delta as Record<string, unknown> | undefined;
-    return { done: false, text: typeof delta?.text === "string" ? delta.text : "" };
+    return withUsage({ done: false, text: typeof delta?.text === "string" ? delta.text : "" });
   }
 
   const choices = Array.isArray(value.choices) ? value.choices : [];
@@ -481,34 +505,56 @@ function extractText(provider: string, raw: string, tools?: ToolCallAccumulator)
         if (typeof func?.name === "string" && func.name) slot.name = func.name;
         if (typeof func?.arguments === "string") slot.arguments += func.arguments;
       }
-      return { done: false, text: "" };
+      return withUsage({ done: false, text: "" });
     }
 
     const tc = toolCalls[0] as Record<string, unknown>;
     const func = tc?.function as Record<string, unknown> | undefined;
     if (typeof func?.name === "string" && typeof func?.arguments === "string") {
-      return { done: false, text: JSON.stringify({ function: { name: func.name, arguments: func.arguments } }) };
+      return withUsage({ done: false, text: JSON.stringify({ function: { name: func.name, arguments: func.arguments } }) });
     }
     if (typeof func?.arguments === "string") {
-      return { done: false, text: func.arguments };
+      return withUsage({ done: false, text: func.arguments });
     }
-    return { done: false, text: JSON.stringify(tc) };
+    return withUsage({ done: false, text: JSON.stringify(tc) });
   }
 
-  if (typeof delta?.content === "string") return { done: false, text: delta.content };
+  // Gemini 3.x через OpenAI-совместимый вход Google отдаёт размышление отдельным
+  // полем (reasoning_content / reasoning / thinking), а content может остаться
+  // пустым. Читаем оба варианта и не теряем ответ модели.
+  const deltaText =
+    textOf(delta?.content)
+    || textOf(delta?.reasoning_content)
+    || textOf(delta?.reasoning)
+    || textOf(delta?.thinking);
+  if (deltaText) return withUsage({ done: false, text: deltaText });
+
+  // Некоторые провайдеры присылают финальный текст в message, а не в delta.
+  const message = firstChoice?.message as Record<string, unknown> | undefined;
+  const messageText =
+    textOf(message?.content)
+    || textOf(message?.reasoning_content)
+    || textOf(message?.reasoning);
+  if (messageText) return withUsage({ done: false, text: messageText });
 
   // Check finish_reason for tool_calls
-  if (firstChoice?.finish_reason === "tool_calls") return { done: true, text: "" };
+  if (firstChoice?.finish_reason === "tool_calls") return withUsage({ done: true, text: "" });
 
   const candidates = Array.isArray(value.candidates) ? value.candidates : [];
   const firstCandidate = candidates[0] as Record<string, unknown> | undefined;
   const content = firstCandidate?.content as Record<string, unknown> | undefined;
   const parts = Array.isArray(content?.parts) ? content.parts : [];
-  const text = parts
-    .map((part) => (part && typeof part === "object" && typeof (part as Record<string, unknown>).text === "string" ? (part as Record<string, unknown>).text : ""))
+  const collect = (skipThoughts: boolean) => parts
+    .map((part) => {
+      if (!part || typeof part !== "object") return "";
+      const item = part as Record<string, unknown>;
+      if (skipThoughts && item.thought === true) return "";
+      return typeof item.text === "string" ? item.text : "";
+    })
     .join("");
+  const answerText = collect(true) || collect(false);
 
-  return { done: false, text };
+  return withUsage({ done: false, text: answerText });
 }
 
 export async function* streamProviderResponse(

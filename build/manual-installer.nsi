@@ -15,11 +15,11 @@ Unicode true
   !define APP_SRC "release\win-unpacked"
 !endif
 !ifndef OUTFILE
-  !define OUTFILE "release\Multi-Agent Code Studio-1.7.0-manual-setup.exe"
+  !define OUTFILE "release\Multi-Agent Code Studio-1.7.1-manual-setup.exe"
 !endif
 
 !define APP_NAME "Multi-Agent Code Studio"
-!define APP_VERSION "1.7.0"
+!define APP_VERSION "1.7.1"
 !define APP_EXE "MultiAgentCodeStudio.exe"
 !define APP_REG_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\MultiAgentCodeStudio"
 

@@ -3525,8 +3525,8 @@ ${lines.length > 0 ? lines.join("\n") : "_Системных событий не
             // in the Logs / System events panel by the backend.
             <p className="mt-1 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-xs text-amber-300">
               ⚠️ {locale === "ru"
-                ? "Модель временно недоступна (лимит запросов или ошибка доступа). Подробности — в панели «Логи / Системные события»."
-                : "Model is temporarily unavailable (rate limit or access error). Details are in the Logs / System events panel."}
+                ? "Агент не ответил: ошибка провайдера, лимит запросов или пустой ответ модели. Подробности — в панели «Логи / Системные события»."
+                : "The agent did not answer: provider error, rate limit or an empty model reply. Details are in the Logs / System events panel."}
             </p>
           ) : null}
           {renderMessageActions(`stream-${message.tempId ?? message.identity.agentId}`, message.content, false)}
