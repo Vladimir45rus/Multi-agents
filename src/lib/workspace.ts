@@ -273,8 +273,32 @@ function providerModelLabel(provider: string, model: string) {
 }
 
 function agentFailureMessage(locale: UiLocale, agent: typeof agents.$inferSelect, error: unknown) {
-  if (error instanceof ProviderGatewayError && !error.retryable) {
-    return t(locale, `Ошибка подключения к модели ${getProviderPreset(agent.provider).label}. Повторите попытку`, `Connection error for model ${getProviderPreset(agent.provider).label}. Please try again`);
+  if (error instanceof ProviderGatewayError) {
+    const provider = getProviderPreset(agent.provider).label;
+    if (error.status === 404) {
+      return t(
+        locale,
+        `Агент ${agent.name}: модель «${agent.model}» не найдена у ${provider}. Выбери другую модель в профиле агента.`,
+        `Agent ${agent.name}: model "${agent.model}" was not found at ${provider}. Pick another model in the agent profile.`,
+      );
+    }
+    if (error.status === 401 || error.status === 403) {
+      return t(
+        locale,
+        `Агент ${agent.name}: ${provider} отклонил API-ключ (${error.status}). Проверь ключ в «Настройках».`,
+        `Agent ${agent.name}: ${provider} rejected the API key (${error.status}). Check the key in Settings.`,
+      );
+    }
+    if (error.status === 429) {
+      return t(
+        locale,
+        `Агент ${agent.name}: ${provider} ограничил частоту запросов (лимит ключа). Попробуй позже или смени модель.`,
+        `Agent ${agent.name}: ${provider} rate-limited the key. Try again later or switch the model.`,
+      );
+    }
+    if (!error.retryable) {
+      return t(locale, `Ошибка подключения к модели ${provider}. Повторите попытку`, `Connection error for model ${provider}. Please try again`);
+    }
   }
   const message = error instanceof Error ? error.message : t(locale, "неизвестная ошибка", "unknown error");
   return t(

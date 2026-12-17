@@ -673,6 +673,9 @@ export function IdeApp() {
   const [teamWizardOpen, setTeamWizardOpen] = useState(false);
   const [teamWizardRoles, setTeamWizardRoles] = useState<string[]>(["main", "architect", "reviewer"]);
   const [teamWizardBusy, setTeamWizardBusy] = useState(false);
+  // Логи: фильтр «только проблемы» и поиск по тексту/источнику.
+  const [logOnlyProblems, setLogOnlyProblems] = useState(false);
+  const [logQuery, setLogQuery] = useState("");
   const [decisionModeDraft, setDecisionModeDraft] = useState("lead");
   const [mobileTokenDraft, setMobileTokenDraft] = useState("");
   const [localtunnelEnabledDraft, setLocaltunnelEnabledDraft] = useState(false);
@@ -4520,17 +4523,50 @@ ${lines.length > 0 ? lines.join("\n") : "_Системных событий не
                 <div className="panel-header flex items-center justify-between">
                   <span className="truncate">{t.logsTitle}</span>
                   <div className="flex items-center gap-0.5">
+                    <input
+                      value={logQuery}
+                      onChange={(event) => setLogQuery(event.target.value)}
+                      placeholder={locale === "ru" ? "поиск по логам…" : "search logs…"}
+                      className="w-28 rounded border border-[var(--border-default)] bg-[var(--bg-app)] px-1.5 py-0.5 text-[10px] outline-none focus:border-blue-400"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setLogOnlyProblems((value) => !value)}
+                      title={locale === "ru" ? "Только ошибки и предупреждения" : "Errors and warnings only"}
+                      className={`rounded px-1.5 py-1 text-[11px] ${logOnlyProblems ? "bg-amber-500/25 text-amber-200" : "hover:bg-[#3a3d41]"}`}
+                    >⚠️</button>
                     <button type="button" onClick={() => toggleFullscreen("logs")} title={t.expand} className="rounded px-1.5 py-1 text-[11px] hover:bg-[#3a3d41]">⤢</button>
                     <button type="button" onClick={() => toggleCollapse("logs")} title={t.collapse} className="rounded px-1.5 py-1 text-[11px] hover:bg-[#3a3d41]">«</button>
                     <button type="button" onClick={() => void clearSystemEvents()} disabled={busy} title={locale === "ru" ? "Очистить логи" : "Clear logs"} className="rounded px-1.5 py-1 text-[11px] hover:bg-[#3a3d41] disabled:opacity-50">🧹</button>
                   </div>
                 </div>
                 <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3 text-xs">
-                  {data?.systemEvents?.map((event) => (
+                  {/* Хронологический порядок: старые сверху, новые снизу; список сам
+                      прокручивается к новому событию (systemEventsEndRef). */}
+                  {[...(data?.systemEvents ?? [])]
+                    .reverse()
+                    .filter((event) => !logOnlyProblems || event.level === "error" || event.level === "warning")
+                    .filter((event) => {
+                      const query = logQuery.trim().toLowerCase();
+                      if (!query) return true;
+                      return `${event.source} ${event.message} ${event.details}`.toLowerCase().includes(query);
+                    })
+                    .map((event) => (
                     <article key={`event-${event.id}`} className={`rounded border p-2 ${eventTone(event.level).border} ${eventTone(event.level).background}`}>
-                      <p className="flex items-center gap-1 text-[10px] text-slate-500"><span className={`inline-block h-1.5 w-1.5 rounded-full ${eventTone(event.level).dot}`} />{event.source} · {new Date(event.createdAt).toLocaleTimeString(locale)}</p>
+                      <p className="flex items-center gap-1 text-[10px] text-slate-500">
+                        <span className={`inline-block h-1.5 w-1.5 rounded-full ${eventTone(event.level).dot}`} />
+                        <span className="shrink-0 tabular-nums text-slate-400">
+                          {new Date(event.createdAt).toLocaleString(locale === "ru" ? "ru-RU" : "en-US", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+                        </span>
+                        <span className="truncate">· {event.source}</span>
+                      </p>
                       <p className={`mt-0.5 ${eventTone(event.level).text}`}>{event.message}</p>
-                      {event.details ? <pre className="mt-1 whitespace-pre-wrap text-[10px] text-slate-400">{event.details}</pre> : null}
+                      {event.details ? (
+                        <details className="mt-1">
+                          <summary className="cursor-pointer text-[10px] text-slate-400 hover:text-slate-200">{locale === "ru" ? "подробности" : "details"}</summary>
+                          <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap text-[10px] text-slate-400">{event.details}</pre>
+                        </details>
+                      ) : null}
                     </article>
                   ))}
                   {data?.findings?.map((finding) => (

@@ -137,12 +137,16 @@ export async function resolveFallbackModels(
   baseUrl: string | undefined,
   configured?: string[],
 ): Promise<string[]> {
+  const preset = getProviderPreset(provider);
   const list = (Array.isArray(configured) ? configured : []).map((model) => String(model).trim()).filter(Boolean);
+  // Резервные модели по умолчанию теперь есть у каждого провайдера из каталога:
+  // если выбранная модель не найдена (404) или упёрлась в лимит, агент сам
+  // переключится на запасную и честно об этом предупредит.
   const candidates = list.length > 0
     ? list
     : provider === "openrouter"
       ? DEFAULT_OPENROUTER_FALLBACK_MODELS
-      : [];
+      : preset.fallbackModels;
   if (candidates.length === 0) return [];
 
   try {
